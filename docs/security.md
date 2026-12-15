@@ -54,7 +54,11 @@
 Le parcours est chaîné sans point de passage non contrôlé :
 1. **Préparation** serveur (`/api/pools/raydium/prepare`, format SDK épinglé
    `@raydium-io/raydium-sdk-v2 ^0.2.88-alpha`, transaction legacy) — montants,
-   décimales et configuration CPMM relus on-chain à la préparation.
+   décimales et configuration CPMM relus on-chain à la préparation. Le cluster
+   est déduit du hostname du RPC serveur (`src/lib/cluster.ts`) et les
+   identifiants CPMM du cluster (programme `CPMMoo8…` mainnet /
+   `DRaycpLY…` Devnet, compte de frais associé, `cluster` passé au SDK) sont
+   renvoyés au client, qui calcule ses PDA attendus sous ce programme.
 2. **Validation locale** (`assertPreparedTransaction`) sur la transaction
    désérialisée, AVANT simulation et confirmation utilisateur (frais affichés =
    frais de la configuration réellement préparée).

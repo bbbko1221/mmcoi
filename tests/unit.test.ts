@@ -9,6 +9,12 @@ import { categorizeByWallet } from "../src/lib/walletFilter";
 import { createWalletSession } from "../src/lib/walletSession";
 import { confirmSignature, signatureFailureStatus } from "../src/lib/confirmSignature";
 import {
+  clusterFromRpcUrl,
+  cpmmFeeAccountForCluster,
+  cpmmProgramForCluster,
+} from "../src/lib/cluster";
+import { RAYDIUM_CPMM_DEVNET_PROGRAM_ID, RAYDIUM_CPMM_PROGRAM_ID } from "../src/lib/constants";
+import {
   assertPreparedTransaction,
   assertTransactionMessageUnchanged,
   base58Decode as base58DecodePadded,
@@ -45,6 +51,19 @@ const options: TokenOptions = {
   revokeUpdate: true,
   customCreator: false,
 };
+
+test("cluster : classification par hostname seul, identifiants CPMM par cluster", () => {
+  assert.equal(clusterFromRpcUrl("https://api.devnet.solana.com"), "devnet");
+  assert.equal(clusterFromRpcUrl("https://devnet.helius-rpc.com/?api-key=mainnet"), "devnet");
+  assert.equal(clusterFromRpcUrl("https://api.mainnet-beta.solana.com"), "mainnet");
+  assert.equal(clusterFromRpcUrl("https://mainnet.helius-rpc.com/?api-key=devnet"), "mainnet");
+  assert.equal(clusterFromRpcUrl("http://127.0.0.1:8899"), null);
+  assert.equal(clusterFromRpcUrl("pas-une-url"), null);
+  assert.equal(clusterFromRpcUrl(undefined), null);
+  assert.equal(cpmmProgramForCluster("devnet"), RAYDIUM_CPMM_DEVNET_PROGRAM_ID);
+  assert.equal(cpmmProgramForCluster("mainnet"), RAYDIUM_CPMM_PROGRAM_ID);
+  assert.notEqual(cpmmFeeAccountForCluster("devnet"), cpmmFeeAccountForCluster("mainnet"));
+});
 
 test("byteLength compte les octets UTF-8", () => {
   assert.equal(byteLength("abc"), 3);
@@ -807,6 +826,28 @@ test("identité CPMM : discriminant et positions des mints vérifiés", () => {
   const keys = swapped.instructions[0].keys;
   [keys[4], keys[5]] = [keys[5], keys[4]];
   assert.throws(() => assertPreparedTransaction(swapped, WALLET_A, expectedPool), /positions des mints/);
+});
+
+test("programme CPMM Devnet : accepté si attendu Devnet, refusé sinon (et inverse)", () => {
+  const devnetTx = poolTx(VAULT, 1_000_000n);
+  devnetTx.instructions[0].programId = RAYDIUM_CPMM_DEVNET_PROGRAM_ID;
+  assert.doesNotThrow(() =>
+    assertPreparedTransaction(devnetTx, WALLET_A, {
+      ...expectedPool,
+      cpmmProgramId: RAYDIUM_CPMM_DEVNET_PROGRAM_ID,
+    }),
+  );
+  // Même transaction, attente mainnet (défaut) : refusée.
+  assert.throws(() => assertPreparedTransaction(devnetTx, WALLET_A, expectedPool), /exactement une instruction/);
+  // Transaction mainnet avec attente Devnet : refusée aussi.
+  assert.throws(
+    () =>
+      assertPreparedTransaction(poolTx(VAULT, 1_000_000n), WALLET_A, {
+        ...expectedPool,
+        cpmmProgramId: RAYDIUM_CPMM_DEVNET_PROGRAM_ID,
+      }),
+    /exactement une instruction/,
+  );
 });
 
 test("autorités vérifiées : Transfer, TransferChecked, InitializeAccount", () => {

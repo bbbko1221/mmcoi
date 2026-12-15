@@ -4,7 +4,7 @@
 
 | Commande | Nature | Réseau ? |
 |---|---|---|
-| `npm test` | 39 tests (unitaires `node:test` + intégration routes) : validation, octets UTF-8, u64, persistance, isolation wallet, session wallet, confirmation 429 + classification failed/unknown, message post-signature inchangé (recentBlockhash inclus), intégrité des transactions (discriminant, positions, autorités, métadonnées obligatoires dont compte base du seed, seed, fixture SDK réelle, décodage Base58 exact de pools/verify et parcours POST complet avec RPC simulé), bornes RPC/upload/pools | Non |
+| `npm test` | 41 tests (unitaires `node:test` + intégration routes) : validation, octets UTF-8, u64, persistance, isolation wallet, session wallet, confirmation 429 + classification failed/unknown, message post-signature inchangé (recentBlockhash inclus), cluster mainnet/Devnet (identifiants CPMM), intégrité des transactions (discriminant, positions, autorités, métadonnées obligatoires dont compte base du seed, seed, fixture SDK réelle, décodage Base58 exact de pools/verify et parcours POST complet avec RPC simulé), bornes RPC/upload/pools | Non |
 | `npm run test:backtest` | Backtest déterministe du constructeur SPL (9 instructions, ordre, aucun frais) | Non (fetch banni) |
 | `npm run test:client` | URL RPC absolue + confirmation par polling | Non |
 | `npm run test:wallet` | Déconnexion / événements fantômes / changement de compte | Non |
@@ -13,6 +13,7 @@
 | `npm run test:pump-build` | Construction Pump.fun | **Oui** (lecture RPC) |
 | `npm run test:raydium-pool` | Construction du pool Raydium | **Oui** (lecture RPC) |
 | `npm run test:devnet -- --build-only` | Construction SPL validée | **Oui** (lecture RPC) |
+| `npm run test:devnet-pool` | **Protocole Devnet complet en 7 étapes** (préparation, simulation, signature, envoi, confirmation, vérification, historique isolé) via `scripts/devnet-pool-e2e.ts` : `DEVNET_RPC_URL` dédiée exigée, genesis hash vérifié, keypair éphémère, un seul airdrop borné (ou `-- --wait-for-funding` : attente d'un financement manuel Devnet), sortie JSONL PASS/FAIL/BLOCKED par étape | **Oui** (envois Devnet) |
 
 Les scripts réseau sont des **diagnostics manuels** : ils ne font pas partie de la CI.
 `npm test` et `npm run test:backtest` sont déterministes et hors ligne.

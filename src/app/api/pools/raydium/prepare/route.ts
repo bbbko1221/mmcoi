@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
 
 import { readJsonBounded } from "@/lib/bounded";
+import { clusterFromRpcUrl, cpmmFeeAccountForCluster, cpmmProgramForCluster } from "@/lib/cluster";
 import { WSOL_MINT } from "@/lib/constants";
 import { apiError } from "@/lib/errors";
 
@@ -102,8 +103,15 @@ export async function POST(request: Request) {
       );
     }
 
+    // Cluster déduit du RPC serveur : les identifiants CPMM diffèrent entre
+    // mainnet et Devnet (programme, compte de frais, configs de l'API SDK).
+    const cluster = clusterFromRpcUrl(rpc) ?? "mainnet";
+    const cpmmProgramId = cpmmProgramForCluster(cluster);
+    const poolFeeAccount = cpmmFeeAccountForCluster(cluster);
+
     const raydium = await sdk.Raydium.load({
       connection,
+      cluster,
       owner: wallet,
       disableLoadToken: true,
     });
@@ -142,8 +150,8 @@ export async function POST(request: Request) {
     }
 
     const { transaction } = await raydium.cpmm.createPool({
-      programId: sdk.CREATE_CPMM_POOL_PROGRAM,
-      poolFeeAccount: sdk.CREATE_CPMM_POOL_FEE_ACC,
+      programId: new PublicKey(cpmmProgramId),
+      poolFeeAccount: new PublicKey(poolFeeAccount),
       mintA: { address: mintAPub.toBase58(), decimals: decimalsA, programId: TOKEN_PROGRAM_ID.toBase58() },
       mintB: { address: mintBPub.toBase58(), decimals: decimalsB, programId: TOKEN_PROGRAM_ID.toBase58() },
       mintAAmount: new BN(amountA.toString()),
@@ -167,6 +175,9 @@ export async function POST(request: Request) {
     });
 
     return NextResponse.json({
+      cluster,
+      cpmmProgramId,
+      poolFeeAccount,
       poolConfigIndex: feeConfig.index,
       feeConfigId: feeConfig.id,
       createPoolFee: feeConfig.createPoolFee,

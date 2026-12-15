@@ -109,6 +109,15 @@ test("verify : identification CPMM depuis des données Base58 (format getParsedT
   tooLong.set(payload, 0);
   assert.equal(findCreatePoolInstruction([{ programId, data: base58Encode(tooLong), accounts }]), null);
   assert.equal(findCreatePoolInstruction([{ programId, data: payload.subarray(0, 31), accounts }]), null);
+
+  // Programme Devnet : identifié seulement si le cluster Devnet est demandé.
+  const devnetProgramId = { toBase58: () => "DRaycpLY18LhpbydsBWbVJtxpNv9oXPgjRSfpF2bWpYb" };
+  const devnetIx = { programId: devnetProgramId, data: base58Encode(payload), accounts };
+  assert.deepEqual(
+    findCreatePoolInstruction([devnetIx], "DRaycpLY18LhpbydsBWbVJtxpNv9oXPgjRSfpF2bWpYb")?.mints,
+    [mint0, mint1],
+  );
+  assert.equal(findCreatePoolInstruction([devnetIx]), null);
 });
 
 test("verify (POST) : parcours complet avec RPC simulé (succès, échec, non-signataire, CPMM malformé)", async () => {

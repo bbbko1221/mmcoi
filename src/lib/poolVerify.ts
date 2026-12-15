@@ -29,15 +29,17 @@ function decodeInstructionData(data: Uint8Array | string | undefined): Uint8Arra
 
 /**
  * Identifie une création de pool CPMM dans des instructions au format
- * `getParsedTransaction` (data base58, accounts en PublicKey).
+ * `getParsedTransaction` (data base58, accounts en PublicKey) pour le programme
+ * du cluster visé (mainnet par défaut, Devnet via `cpmmProgramId`).
  * Exige : exactement 32 octets de données, discriminant `initialize`,
  * exactement 20 comptes, mints valides en positions 4/5.
  */
 export function findCreatePoolInstruction(
   instructions: DecodedInstructionLike[],
+  cpmmProgramId: string = CPMM_PROGRAM_ID,
 ): { mints: [string, string] } | null {
   for (const instruction of instructions) {
-    if (instruction.programId.toBase58() !== CPMM_PROGRAM_ID) continue;
+    if (instruction.programId.toBase58() !== cpmmProgramId) continue;
     const bytes = decodeInstructionData(instruction.data);
     if (!bytes || bytes.length !== CPMM_CREATE_POOL_DATA_LENGTH) continue;
     if (!CPMM_CREATE_POOL_DISCRIMINATOR.every((byte, index) => bytes[index] === byte)) continue;

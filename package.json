@@ -11,6 +11,7 @@
     "start": "next start -H 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "test:devnet": "tsx scripts/devnet-check.ts",
+    "test:devnet-pool": "tsx scripts/devnet-pool-e2e.ts",
     "test:pump-build": "tsx scripts/pump-build-check.ts",
     "test:raydium-pool": "tsx scripts/raydium-pool-check.ts",
     "test:local-data": "tsx scripts/local-data-check.ts",

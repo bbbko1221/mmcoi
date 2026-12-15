@@ -2,12 +2,15 @@ import { NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
 
 import { readJsonBounded } from "@/lib/bounded";
+import { clusterFromRpcUrl, cpmmProgramForCluster } from "@/lib/cluster";
+import { RAYDIUM_CPMM_DEVNET_PROGRAM_ID } from "@/lib/constants";
 import { findCreatePoolInstruction, type DecodedInstructionLike } from "@/lib/poolVerify";
 
 export const runtime = "nodejs";
 
 const KNOWN_PROGRAMS: Record<string, string> = {
   "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C": "Raydium CPMM",
+  [RAYDIUM_CPMM_DEVNET_PROGRAM_ID]: "Raydium CPMM Devnet",
   "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo": "Meteora DLMM",
   "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA": "Pump.fun AMM",
   "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P": "Pump.fun",
@@ -82,7 +85,10 @@ export async function POST(request: Request) {
       .map((instruction) => KNOWN_PROGRAMS[instruction.programId.toBase58()])
       .filter((value): value is string => !!value);
 
-    const identified = findCreatePoolInstruction(message.instructions as DecodedInstructionLike[]);
+    const identified = findCreatePoolInstruction(
+      message.instructions as DecodedInstructionLike[],
+      cpmmProgramForCluster(clusterFromRpcUrl(rpc) ?? "mainnet"),
+    );
     if (!identified) {
       return NextResponse.json(
         {

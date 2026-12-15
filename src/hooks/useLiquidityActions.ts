@@ -4,7 +4,7 @@ import { useCallback, useRef, useState } from "react";
 import type { Transaction } from "@solana/web3.js";
 
 import { rpcEndpoint } from "@/lib/clientRpc";
-import { RAYDIUM_CPMM_PROGRAM_ID, WSOL_MINT } from "@/lib/constants";
+import { RAYDIUM_CPMM_FEE_ACCOUNT, RAYDIUM_CPMM_PROGRAM_ID, WSOL_MINT } from "@/lib/constants";
 import { confirmSignature, signatureFailureStatus } from "@/lib/confirmSignature";
 import {
   assertPreparedTransaction,
@@ -30,8 +30,6 @@ export type CreatePoolInput = {
 };
 
 const WSOL = WSOL_MINT;
-const CPMM_PROGRAM = RAYDIUM_CPMM_PROGRAM_ID;
-const POOL_FEE_ACCOUNT = "DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8";
 
 /**
  * Orchestration liquidité : préparation serveur d'abord, confirmation sur les frais
@@ -198,7 +196,17 @@ export function useLiquidityActions(
         if (!payload.feeConfigId) {
           throw new Error("Configuration CPMM introuvable dans la préparation : validation impossible.");
         }
-        const programPub = new PublicKey(CPMM_PROGRAM);
+        // Identifiants du cluster choisis par la préparation serveur (source de
+        // vérité : son RPC) ; repli mainnet si une ancienne préparation ne les donne pas.
+        const cpmmProgramId =
+          typeof payload.cpmmProgramId === "string" && payload.cpmmProgramId
+            ? payload.cpmmProgramId
+            : RAYDIUM_CPMM_PROGRAM_ID;
+        const poolFeeAccount =
+          typeof payload.poolFeeAccount === "string" && payload.poolFeeAccount
+            ? payload.poolFeeAccount
+            : RAYDIUM_CPMM_FEE_ACCOUNT;
+        const programPub = new PublicKey(cpmmProgramId);
         const sortedMints = [mintPub, new PublicKey(WSOL)].sort((a, b) => {
           const ba = a.toBuffer();
           const bb = b.toBuffer();
@@ -229,6 +237,7 @@ export function useLiquidityActions(
         const expectedPool: ExpectedPool = {
           ...baseExpected,
           kind: "pool",
+          cpmmProgramId,
           configId: configPub.toBase58(),
           authority: authority.toBase58(),
           poolId: poolId.toBase58(),
@@ -237,7 +246,7 @@ export function useLiquidityActions(
           vaultB: vaultOf(sortedMints[1]).toBase58(),
           observationId: observationId.toBase58(),
           userLpAccount: getAssociatedTokenAddressSync(lpMint, walletPub).toBase58(),
-          poolFeeAccount: POOL_FEE_ACCOUNT,
+          poolFeeAccount,
         };
 
         // 2) Confirmation sur les coûts réellement préparés.

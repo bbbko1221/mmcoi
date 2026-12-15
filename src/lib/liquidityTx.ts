@@ -1,13 +1,18 @@
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   COMPUTE_BUDGET_PROGRAM_ID,
+  RAYDIUM_CPMM_DEVNET_PROGRAM_ID,
   RAYDIUM_CPMM_PROGRAM_ID,
   SYSTEM_PROGRAM_ID,
   TOKEN_PROGRAM_ID_BASE58,
 } from "./constants";
 
+/** Programmes CPMM connus : déploiements mainnet et Devnet du même programme. */
+export const CPMM_PROGRAM_IDS = new Set([RAYDIUM_CPMM_PROGRAM_ID, RAYDIUM_CPMM_DEVNET_PROGRAM_ID]);
+
 export const ALLOWED_POOL_PROGRAMS = new Set([
   RAYDIUM_CPMM_PROGRAM_ID,
+  RAYDIUM_CPMM_DEVNET_PROGRAM_ID,
   TOKEN_PROGRAM_ID_BASE58,
   ASSOCIATED_TOKEN_PROGRAM_ID,
   COMPUTE_BUDGET_PROGRAM_ID,
@@ -62,6 +67,8 @@ export type PreparedTransactionLike = {
 export type ExpectedPool = {
   /** "pool" (défaut) : création complète. "setup" : seule la création d'ATA est autorisée. */
   kind?: "pool" | "setup";
+  /** Programme CPMM attendu (mainnet par défaut ; Devnet si la préparation le dit). */
+  cpmmProgramId?: string;
   mintA: string;
   mintB: string;
   amountA: bigint;
@@ -291,10 +298,15 @@ export function assertPreparedTransaction(
     }
   }
 
-  const cpmm = transaction.instructions.filter((i) => i.programId === RAYDIUM_CPMM_PROGRAM_ID);
+  const cpmmProgramId = expected?.cpmmProgramId ?? RAYDIUM_CPMM_PROGRAM_ID;
+  if (!CPMM_PROGRAM_IDS.has(cpmmProgramId)) {
+    throw new Error("Transaction refusée : programme de pool attendu inconnu.");
+  }
+  const allCpmm = transaction.instructions.filter((i) => CPMM_PROGRAM_IDS.has(i.programId));
+  const cpmm = transaction.instructions.filter((i) => i.programId === cpmmProgramId);
   const isSetup = expected?.kind === "setup";
   if (!expected || isSetup) {
-    if (cpmm.length > 0) throw new Error("Transaction refusée : instruction de pool inattendue.");
+    if (allCpmm.length > 0) throw new Error("Transaction refusée : instruction de pool inattendue.");
   } else {
     // Contrat strict du mode pool : toutes les attentes PDA sont obligatoires.
     const required: Array<[string, string | undefined]> = [
@@ -313,7 +325,7 @@ export function assertPreparedTransaction(
         throw new Error(`Transaction refusée : attentes CPMM incomplètes (${field} manquant).`);
       }
     }
-    if (cpmm.length !== 1) {
+    if (cpmm.length !== 1 || allCpmm.length !== 1) {
       throw new Error("Transaction refusée : exactement une instruction de création de pool est attendue.");
     }
     const cpmmKeys = cpmm[0].keys;
