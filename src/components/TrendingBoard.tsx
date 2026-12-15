@@ -43,6 +43,7 @@ export function TrendingBoard() {
   const [category, setCategory] = useState<string>("trending");
   const [tokens, setTokens] = useState<TrendingToken[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<TrendingToken | null>(null);
   const [devBuy, setDevBuy] = useState("0.05");
@@ -53,13 +54,24 @@ export function TrendingBoard() {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setLoadError(null);
     (async () => {
       try {
         const response = await fetch(`/api/trending?category=${encodeURIComponent(category)}`);
         const data = response.ok ? await response.json() : null;
-        if (!cancelled) setTokens(Array.isArray(data) ? data : []);
+        if (!cancelled) {
+          if (!response.ok || !Array.isArray(data)) {
+            setTokens([]);
+            setLoadError("Le flux trending est indisponible.");
+          } else {
+            setTokens(data);
+          }
+        }
       } catch {
-        if (!cancelled) setTokens([]);
+        if (!cancelled) {
+          setTokens([]);
+          setLoadError("Le flux trending est indisponible.");
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -200,7 +212,12 @@ export function TrendingBoard() {
       </div>
 
       {loading ? <p className="text-sm text-muted">Chargement…</p> : null}
-      {!loading && tokens.length === 0 ? (
+      {!loading && loadError ? (
+        <p role="alert" className="text-sm text-danger">
+          {loadError}
+        </p>
+      ) : null}
+      {!loading && !loadError && tokens.length === 0 ? (
         <p className="text-sm text-muted">Aucun token disponible pour cette catégorie.</p>
       ) : null}
 

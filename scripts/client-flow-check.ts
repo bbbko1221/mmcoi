@@ -49,7 +49,7 @@ async function main() {
       };
     },
   };
-  const status = await confirmSignature(fake as unknown as Connection, "sig", 5_000);
+  const status = await confirmSignature(fake as unknown as Connection, "sig", { timeoutMs: 5_000 });
   assert(status.confirmationStatus === "confirmed", "Statut de confirmation inattendu.");
   assert(calls.every((call) => call === "getSignatureStatuses"), "Appel inattendu pendant la confirmation.");
   assert(polls === 2, `Nombre de polls inattendu: ${polls}`);
@@ -66,7 +66,7 @@ async function main() {
   };
   let failed = false;
   try {
-    await confirmSignature(failing as unknown as Connection, "sig", 5_000);
+    await confirmSignature(failing as unknown as Connection, "sig", { timeoutMs: 5_000 });
   } catch {
     failed = true;
   }

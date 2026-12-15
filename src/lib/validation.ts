@@ -15,6 +15,92 @@ export function byteLength(value: string): number {
 
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 
+const BASE58_LIKE = /^[A-Za-z0-9]{1,128}$/;
+const WALLET_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+function cleanString(value: unknown, field: string, max = 200): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw new Error(`Champ ${field} invalide.`);
+  if (value.length > max) throw new Error(`Champ ${field} trop long.`);
+  return value;
+}
+
+function cleanBool(value: unknown, field: string): boolean | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "boolean") throw new Error(`Champ ${field} invalide.`);
+  return value;
+}
+
+/**
+ * Valide et borne une entrée d'historique avant persistance.
+ * Liste blanche de champs : tout champ inconnu est retiré, jamais persisté.
+ * Le serveur ne fait jamais confiance au navigateur pour la forme des données.
+ */
+export function sanitizeHistoryEntry(
+  kind: "tokens" | "pools",
+  entry: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error("Entrée invalide.");
+  }
+
+  const wallet = cleanString(entry.wallet, "wallet", 44);
+  if (wallet !== undefined && !WALLET_ADDRESS.test(wallet)) {
+    throw new Error("Adresse de wallet invalide.");
+  }
+
+  const out: Record<string, unknown> = {};
+  if (wallet !== undefined) out.wallet = wallet;
+
+  if (kind === "tokens") {
+    const tokenAddress = cleanString(entry.tokenAddress, "tokenAddress", 128);
+    if (tokenAddress !== undefined && !BASE58_LIKE.test(tokenAddress)) throw new Error("tokenAddress invalide.");
+    const txId = cleanString(entry.txId, "txId", 128);
+    if (txId !== undefined && !BASE58_LIKE.test(txId)) throw new Error("txId invalide.");
+    const totalSupply = cleanString(entry.totalSupply, "totalSupply", 64);
+    if (totalSupply !== undefined && !/^\d+$/.test(totalSupply)) throw new Error("totalSupply invalide.");
+    const decimals = entry.decimals;
+    if (decimals !== undefined && (!Number.isInteger(decimals) || Number(decimals) < 0 || Number(decimals) > 18)) {
+      throw new Error("decimals invalide.");
+    }
+    if (tokenAddress) out.tokenAddress = tokenAddress;
+    if (txId) out.txId = txId;
+    if (totalSupply) out.totalSupply = totalSupply;
+    if (decimals !== undefined) out.decimals = decimals;
+    for (const field of ["name", "symbol", "creationDate", "source", "image_uri"] as const) {
+      const value = cleanString(entry[field], field, field === "name" ? 64 : 200);
+      if (value !== undefined) out[field] = value;
+    }
+    const isPumpfun = cleanBool(entry.isPumpfun, "isPumpfun");
+    if (isPumpfun !== undefined) out.isPumpfun = isPumpfun;
+    const lpLocked = cleanBool(entry.lpLocked, "lpLocked");
+    if (lpLocked !== undefined) out.lpLocked = lpLocked;
+    return out;
+  }
+
+  const txId = cleanString(entry.txId, "txId", 128);
+  if (txId !== undefined && !BASE58_LIKE.test(txId)) throw new Error("txId invalide.");
+  if (txId) out.txId = txId;
+  for (const field of ["poolId", "dex", "mintA", "mintB", "amountA", "amountB", "createdAt", "verifiedAt"] as const) {
+    const value = cleanString(entry[field], field, 128);
+    if (value !== undefined) out[field] = value;
+  }
+  if (Array.isArray(entry.signatures)) {
+    out.signatures = entry.signatures
+      .filter((item): item is string => typeof item === "string" && item.length <= 128)
+      .slice(0, 10);
+  }
+  if (Array.isArray(entry.programs)) {
+    out.programs = entry.programs
+      .filter((item): item is string => typeof item === "string" && item.length <= 128)
+      .slice(0, 10);
+  }
+  if (Number.isSafeInteger(entry.slot)) out.slot = entry.slot;
+  const lpLocked = cleanBool(entry.lpLocked, "lpLocked");
+  if (lpLocked !== undefined) out.lpLocked = lpLocked;
+  return out;
+}
+
 export function validateTokenForm(
   values: TokenFormValues,
   options: TokenOptions,

@@ -1,13 +1,25 @@
 import { NextResponse } from "next/server";
+import { apiError } from "@/lib/errors";
 
-/** Jeton du flux WebSocket X Tracker, fourni par VOTRE propre connecteur. */
+/**
+ * Connecteur WebSocket personnel (optionnel).
+ * Le jeton n'est exposé au navigateur QUE si XFEED_ALLOW_CLIENT_TOKEN=true,
+ * et il doit alors s'agir d'un identifiant client à courte durée, lecture seule,
+ * révocable — jamais d'un secret serveur permanent.
+ */
 export const runtime = "nodejs";
 
 export async function GET() {
   const url = process.env.XFEED_WS_URL?.trim();
-  const token = process.env.XFEED_WS_TOKEN?.trim();
   if (!url) {
-    return NextResponse.json({ error: "XFEED_WS_URL non configuré." }, { status: 404 });
+    return apiError("XFEED_WS_URL non configuré.", 404, "config");
   }
-  return NextResponse.json({ url, token: token ?? null }, { headers: { "Cache-Control": "no-store" } });
+  if (process.env.XFEED_ALLOW_CLIENT_TOKEN !== "true") {
+    return NextResponse.json(
+      { url, token: null, clientTokenBlocked: true },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  const token = process.env.XFEED_WS_TOKEN?.trim() ?? null;
+  return NextResponse.json({ url, token }, { headers: { "Cache-Control": "no-store" } });
 }

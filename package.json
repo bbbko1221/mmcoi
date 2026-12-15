@@ -2,6 +2,9 @@
   "name": "token-studio",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "next dev -H 127.0.0.1",
     "build": "next build",
@@ -15,7 +18,11 @@
     "test:client": "tsx scripts/client-flow-check.ts",
     "test:wallet": "tsx scripts/wallet-flow-check.ts",
     "test": "node --import tsx --test tests/",
-    "test:backtest": "tsx scripts/backtest-check.ts"
+    "test:backtest": "tsx scripts/backtest-check.ts",
+    "diag:services": "tsx scripts/services-check.ts",
+    "diag:pump": "tsx scripts/pump-build-check.ts",
+    "diag:raydium": "tsx scripts/raydium-pool-check.ts",
+    "diag:devnet": "tsx scripts/devnet-check.ts"
   },
   "dependencies": {
     "@metaplex-foundation/mpl-token-metadata": "^2.13.0",

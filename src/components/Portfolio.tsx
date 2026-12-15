@@ -19,7 +19,8 @@ function short(value: string, size = 8): string {
 
 export function Portfolio() {
   const wallet = useSolanaWallet();
-  const { data, loading, error, all, removeToken, removePool } = useUserData(wallet.address);
+  const { data, loading, error, all, unassigned, removeToken, removePool, claimToken, claimPool } =
+    useUserData(wallet.address);
   const [statuses, setStatuses] = useState<Record<string, Status>>({});
   const [busy, setBusy] = useState(false);
 
@@ -197,6 +198,45 @@ export function Portfolio() {
           ))}
         </div>
       )}
+
+      {wallet.address && (unassigned.createdTokens.length > 0 || unassigned.createdPools.length > 0) ? (
+        <div className="mt-7">
+          <h3 className="text-sm font-semibold">Non attribué</h3>
+          <p className="mt-1 text-xs text-muted">
+            Entrées héritées sans wallet. Attribuez-les explicitement à ce wallet si elles vous appartiennent.
+          </p>
+          <div className="mt-3 grid gap-3">
+            {unassigned.createdTokens.map((token, index) => (
+              <article key={`claim-token-${index}`} className="rounded-xl border border-dashed border-line bg-canvas/40 p-4">
+                <p className="text-sm font-semibold">
+                  {String(token.name ?? "Token")} <span className="font-mono text-accent">${String(token.symbol ?? "")}</span>
+                </p>
+                <p className="break-all font-mono text-[11px] text-muted">{String(token.tokenAddress ?? "")}</p>
+                <button
+                  type="button"
+                  className="btn-primary mt-3 text-xs"
+                  onClick={() => void claimToken(String(token.tokenAddress ?? token.txId ?? ""))}
+                >
+                  Attribuer à ce wallet
+                </button>
+              </article>
+            ))}
+            {unassigned.createdPools.map((pool, index) => (
+              <article key={`claim-pool-${index}`} className="rounded-xl border border-dashed border-line bg-canvas/40 p-4">
+                <p className="text-sm font-semibold">{String(pool.dex ?? "pool")}</p>
+                <p className="break-all font-mono text-[11px] text-muted">{String(pool.txId ?? "")}</p>
+                <button
+                  type="button"
+                  className="btn-primary mt-3 text-xs"
+                  onClick={() => void claimPool(String(pool.txId ?? ""))}
+                >
+                  Attribuer à ce wallet
+                </button>
+              </article>
+            ))}
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

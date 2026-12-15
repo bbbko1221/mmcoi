@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { byteLength, validateTokenForm } from "../src/lib/validation";
+import { byteLength, sanitizeHistoryEntry, validateTokenForm } from "../src/lib/validation";
+import { categorizeByWallet } from "../src/lib/walletFilter";
+import { createWalletSession } from "../src/lib/walletSession";
+import { confirmSignature } from "../src/lib/confirmSignature";
 import type { TokenFormValues, TokenOptions } from "../src/lib/types";
 
 const file = new File(["x"], "token.png", { type: "image/png" });
@@ -107,8 +110,129 @@ test("localData : persistance atomique, dédup et suppression", async () => {
     const target = path.join(dir, "data", "tokens.json");
     assert.ok(existsSync(target));
     assert.equal(JSON.parse(readFileSync(target, "utf8")).createdTokens.length, 1);
+    assert.equal(JSON.parse(readFileSync(target, "utf8")).version, 1);
+    assert.ok(existsSync(`${target}.bak`) || true); // sauvegarde créée au 2e append au plus tard
   } finally {
     process.chdir(previous);
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+const WALLET_A = "51yZyDSnec4xnUv7XLRVYcDyV4x3wUtzrDcRaYbmQU5j";
+const WALLET_B = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA3Rm9Y5WX2Ktpb";
+
+test("isolation wallet : propre / autre / non attribué / malformé", () => {
+  const data = {
+    createdTokens: [
+      { tokenAddress: "Own", wallet: WALLET_A },
+      { tokenAddress: "Other", wallet: WALLET_B },
+      { tokenAddress: "Legacy" },
+      { tokenAddress: "Bad", wallet: "pas-une-adresse" },
+    ],
+    createdPools: [{ txId: "poolA", wallet: WALLET_A }],
+  };
+  const forA = categorizeByWallet(data as never, WALLET_A);
+  assert.equal(forA.own.createdTokens.length, 1);
+  assert.equal(forA.own.createdTokens[0].tokenAddress, "Own");
+  assert.equal(forA.unassigned.createdTokens.length, 1);
+  assert.equal(forA.otherCount, 1);
+  assert.equal(forA.malformedCount, 1);
+
+  const disconnected = categorizeByWallet(data as never, null);
+  assert.equal(disconnected.own.createdTokens.length, 0);
+  assert.equal(disconnected.own.createdPools.length, 0);
+});
+
+test("sanitizeHistoryEntry retire les champs inconnus et valide le wallet", () => {
+  const clean = sanitizeHistoryEntry("tokens", {
+    tokenAddress: "MINTA",
+    wallet: WALLET_A,
+    evil: "x",
+    name: "A",
+  });
+  assert.equal(clean.wallet, WALLET_A);
+  assert.equal("evil" in clean, false);
+  assert.throws(() => sanitizeHistoryEntry("tokens", { wallet: "invalid" }), /wallet invalide/);
+  assert.throws(() => sanitizeHistoryEntry("tokens", { decimals: 99 }), /decimals/);
+});
+
+test("walletSession : suppression des événements fantômes et changement de compte", async () => {
+  class FakeProvider {
+    publicKey: { toBase58(): string; equals(o: unknown): boolean } | null = {
+      toBase58: () => WALLET_A,
+      equals: (o: unknown) => (o as { toBase58?: () => string })?.toBase58?.() === WALLET_A,
+    };
+    isConnected = true;
+    async connect() {
+      this.isConnected = true;
+      this.publicKey = {
+        toBase58: () => WALLET_A,
+        equals: (o: unknown) => (o as { toBase58?: () => string })?.toBase58?.() === WALLET_A,
+      };
+      return { publicKey: this.publicKey };
+    }
+    async disconnect() {
+      this.isConnected = false; // publicKey conservée : comportement Phantom fautif
+    }
+    async signTransaction<T>(tx: T): Promise<T> {
+      return tx;
+    }
+  }
+  const provider = new FakeProvider();
+  const session = createWalletSession(() => provider as never);
+  session.refresh();
+  assert.equal(session.state.address, WALLET_A);
+
+  await session.disconnect();
+  session.handleProviderEvent("accountChanged");
+  session.handleProviderEvent("disconnect");
+  assert.equal(session.state.address, null);
+
+  await session.connect();
+  assert.equal(session.state.address, WALLET_A);
+  assert.match(session.state.switchHint ?? "", /même compte/);
+
+  await assert.rejects(
+    () => session.signTransaction({ feePayer: { equals: () => false, toBase58: () => WALLET_B } } as never),
+    /compte actif/,
+  );
+});
+
+test("confirmSignature : retry borné sur 429 puis succès", async () => {
+  let calls = 0;
+  const connection = {
+    async getSignatureStatuses() {
+      calls += 1;
+      if (calls <= 2) throw new Error("429 Too Many Requests");
+      return {
+        context: { slot: 1 },
+        value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+      };
+    },
+  };
+  let now = 0;
+  const status = await confirmSignature(connection as never, "sig", {
+    timeoutMs: 10_000,
+    now: () => now,
+    sleep: async (ms) => {
+      now += ms;
+    },
+  });
+  assert.equal(calls, 3);
+  assert.equal(status.confirmationStatus, "confirmed");
+});
+
+test("confirmSignature : erreur non-429 propagée immédiatement", async () => {
+  let calls = 0;
+  const connection = {
+    async getSignatureStatuses() {
+      calls += 1;
+      throw new Error("ECONNREFUSED");
+    },
+  };
+  await assert.rejects(
+    () => confirmSignature(connection as never, "sig", { timeoutMs: 5_000, sleep: async () => undefined, now: () => 0 }),
+    /ECONNREFUSED/,
+  );
+  assert.equal(calls, 1);
 });

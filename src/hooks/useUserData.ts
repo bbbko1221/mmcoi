@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { appendLocalDataAction, loadLocalDataAction, removeLocalDataAction } from "@/app/actions";
+import { appendLocalDataAction, claimLocalDataAction, loadLocalDataAction, removeLocalDataAction } from "@/app/actions";
 import type { LocalData } from "@/lib/localData";
+import { categorizeByWallet } from "@/lib/walletFilter";
 
 const EMPTY: LocalData = { createdTokens: [], createdPools: [] };
 
@@ -33,13 +34,9 @@ export function useUserData(wallet?: string | null) {
     };
   }, []);
 
-  const data = useMemo<LocalData>(() => {
-    if (!wallet) return all;
-    return {
-      createdTokens: all.createdTokens.filter((item) => !item.wallet || item.wallet === wallet),
-      createdPools: all.createdPools.filter((item) => !item.wallet || item.wallet === wallet),
-    };
-  }, [all, wallet]);
+  const buckets = useMemo(() => categorizeByWallet(all, wallet ?? null), [all, wallet]);
+  const data = buckets.own;
+  const unassigned = buckets.unassigned;
 
   const appendToken = useCallback(
     async (entry: Record<string, unknown>) => {
@@ -65,5 +62,35 @@ export function useUserData(wallet?: string | null) {
     setAll(await removeLocalDataAction("pools", key));
   }, []);
 
-  return { data, all, loading, error, appendToken, appendPool, removeToken, removePool };
+  const claimToken = useCallback(
+    async (key: string) => {
+      if (!wallet) throw new Error("Connectez votre wallet pour attribuer cette entrée.");
+      setAll(await claimLocalDataAction("tokens", key, wallet));
+    },
+    [wallet],
+  );
+
+  const claimPool = useCallback(
+    async (key: string) => {
+      if (!wallet) throw new Error("Connectez votre wallet pour attribuer cette entrée.");
+      setAll(await claimLocalDataAction("pools", key, wallet));
+    },
+    [wallet],
+  );
+
+  return {
+    data,
+    all,
+    unassigned,
+    otherCount: buckets.otherCount,
+    malformedCount: buckets.malformedCount,
+    loading,
+    error,
+    appendToken,
+    appendPool,
+    removeToken,
+    removePool,
+    claimToken,
+    claimPool,
+  };
 }

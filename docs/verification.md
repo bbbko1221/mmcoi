@@ -1,6 +1,6 @@
 # Rapport de vérification — outil personnel local
 
-Date : 2026-12-11 · Périmètre : Token Studio privé (4 pages, 10 routes API, middleware).
+Date : 2026-12-15 · Périmètre : Token Studio privé (6 pages, 13 routes API, middleware).
 Ce rapport intègre les résultats de **deux audits indépendants** (revue de code et revue de sécurité)
 et les correctifs appliqués.
 
@@ -80,7 +80,7 @@ au cas où.
 | Commande | Résultat |
 |---|---|
 | `npm run typecheck` | ✅ 0 erreur |
-| `npm run build` | ✅ 4 pages + 10 API + middleware |
+| `npm run build` | ✅ 6 pages + 13 API + middleware |
 | `npm run test:services` | ✅ Helius devnet + mainnet, Pinata fichier + JSON + gateway, unpin |
 | `npm run test:client` | ✅ URL RPC + confirmation par polling |
 | `npm run test:wallet` | ✅ Déconnexion + événements fantômes du provider + reconnexion + avertissement « changer de wallet » |

@@ -73,23 +73,42 @@ export async function GET() {
       ? "mainnet-beta"
       : "personnalisé";
 
+  const pinataConfigured = pinataEnabled();
+  const xfeedConfigured =
+    provider === "websocket"
+      ? Boolean(process.env.XFEED_WS_URL?.trim())
+      : provider === "rss"
+        ? Boolean(process.env.XFEED_RSS_URL?.trim())
+        : true;
+
   return NextResponse.json(
     {
-      rpc: { ...rpc, cluster },
+      checkedAt: new Date().toISOString(),
+      rpc: {
+        ...rpc,
+        cluster,
+        status: rpc.ok ? "healthy" : "unavailable",
+      },
       pinata: {
-        ok: pinataEnabled(),
-        detail: pinataEnabled() ? "JWT ou clé/secret configurés" : "non configuré (stockage local bloqué)",
+        ok: pinataConfigured,
+        status: pinataConfigured ? "unknown" : "not_configured",
+        detail: pinataConfigured
+          ? "JWT ou clé/secret configurés (non sondé)"
+          : "non configuré (stockage local bloqué)",
       },
       trending: {
         ok: trendingProbe.ok,
+        status: trendingProbe.ok ? "healthy" : "unavailable",
         detail: `${process.env.TRENDING_PROVIDER ?? "dexscreener"} · ${process.env.DEXSCREENER_QUERY ?? "pumpfun"} · ${trendingProbe.detail}`,
       },
       xfeed: {
         ok: xfeedProbe.ok,
+        status: !xfeedConfigured ? "not_configured" : xfeedProbe.ok ? "healthy" : "degraded",
         detail: `${provider}${provider === "rss" ? ` · ${process.env.XFEED_RSS_URL ? "URL définie" : "URL absente"}` : ""} · ${xfeedProbe.detail}`,
       },
       local: {
         ok: data !== null,
+        status: data !== null ? "healthy" : "unavailable",
         tokens: data?.createdTokens.length ?? 0,
         pools: data?.createdPools.length ?? 0,
         followedAccounts: watch?.accounts.length ?? 0,

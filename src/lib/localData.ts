@@ -1,5 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, copyFile, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+
+import { sanitizeHistoryEntry } from "./validation";
 
 export type LocalToken = Record<string, unknown> & { tokenAddress?: string; txId?: string; wallet?: string };
 export type LocalPool = Record<string, unknown> & { txId?: string; wallet?: string };
@@ -8,7 +10,10 @@ export type EntryKind = "tokens" | "pools";
 export type Watchlist = { accounts: string[] };
 
 const DIR = path.join(process.cwd(), "data");
+export const SCHEMA_VERSION = 1;
+
 const FILE = path.join(DIR, "tokens.json");
+const BACKUP_FILE = `${FILE}.bak`;
 const WATCH_FILE = path.join(DIR, "watchlist.json");
 const MAX_ENTRIES = 1000;
 
@@ -32,9 +37,9 @@ function asEntries(value: unknown): Array<Record<string, unknown>> {
 }
 
 /**
- * Lit ./data/tokens.json.
+ * Lit ./data/tokens.json (schéma v1, lecture v0 tolérée).
  * - fichier absent → structure vide
- * - JSON invalide → erreur explicite (on ne masque pas une corruption par un écrasement)
+ * - fichier vide ou JSON invalide → erreur explicite (jamais d'écrasement masquant une corruption)
  */
 export async function readLocalData(): Promise<LocalData> {
   let raw: string;
@@ -44,22 +49,34 @@ export async function readLocalData(): Promise<LocalData> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty();
     throw error;
   }
-  if (!raw.trim()) return empty();
+  if (!raw.trim()) {
+    throw new Error(
+      `Fichier ${FILE} vide ou tronqué. Restaurez ${BACKUP_FILE} ou déplacez le fichier avant de continuer.`,
+    );
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error(`Fichier ${FILE} illisible (JSON invalide). Corrigez-le ou déplacez-le avant de continuer.`);
+    throw new Error(`Fichier ${FILE} illisible (JSON invalide). Corrigez-le ou restaurez ${BACKUP_FILE}.`);
   }
-  const data = parsed as Partial<LocalData>;
+  const data = parsed as Partial<LocalData> & { version?: unknown };
+  if (typeof data.version === "number" && data.version > SCHEMA_VERSION) {
+    throw new Error(`Version de schéma non prise en charge: ${data.version}.`);
+  }
   return { createdTokens: asEntries(data.createdTokens), createdPools: asEntries(data.createdPools) };
 }
 
 async function writeAtomic(data: LocalData): Promise<void> {
   const { randomUUID } = await import("node:crypto");
   await mkdir(DIR, { recursive: true });
+  // Sauvegarde de la dernière version valide avant remplacement.
+  await copyFile(FILE, BACKUP_FILE).catch((error) => {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  });
   const tmp = `${FILE}.${randomUUID()}.tmp`;
-  await writeFile(tmp, JSON.stringify(data, null, 2), "utf8");
+  const payload = JSON.stringify({ version: SCHEMA_VERSION, ...data }, null, 2);
+  await writeFile(tmp, payload, "utf8");
   await rename(tmp, FILE);
 }
 
@@ -71,18 +88,36 @@ export async function appendLocalData(kind: EntryKind, entry: Record<string, unk
   if (Buffer.byteLength(JSON.stringify(entry), "utf8") > 8 * 1024) {
     throw new Error("Entrée trop volumineuse.");
   }
+  const clean = sanitizeHistoryEntry(kind, entry);
   return serialize(async () => {
     const current = await readLocalData();
-    const key = String(kind === "tokens" ? entry.tokenAddress ?? entry.txId ?? "" : entry.txId ?? "");
+    const key = String(kind === "tokens" ? clean.tokenAddress ?? clean.txId ?? "" : clean.txId ?? "");
     const list = kind === "tokens" ? current.createdTokens : current.createdPools;
     if (key && list.some((item) => String(kind === "tokens" ? item.tokenAddress ?? item.txId ?? "" : item.txId ?? "") === key)) {
       return current; // idempotent : un retry ne duplique pas l'historique
     }
     if (kind === "tokens") {
-      current.createdTokens = [...list as typeof current.createdTokens, entry as LocalToken].slice(-MAX_ENTRIES);
+      current.createdTokens = [...list as typeof current.createdTokens, clean as LocalToken].slice(-MAX_ENTRIES);
     } else {
-      current.createdPools = [...list as typeof current.createdPools, entry as LocalPool].slice(-MAX_ENTRIES);
+      current.createdPools = [...list as typeof current.createdPools, clean as LocalPool].slice(-MAX_ENTRIES);
     }
+    await writeAtomic(current);
+    return current;
+  });
+}
+
+/** Attribue explicitement une entrée héritée (sans wallet) au wallet courant. */
+export async function claimLocalData(kind: EntryKind, key: string, wallet: string): Promise<LocalData> {
+  if (!key) throw new Error("Clé manquante.");
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) throw new Error("Adresse de wallet invalide.");
+  return serialize(async () => {
+    const current = await readLocalData();
+    const list = kind === "tokens" ? current.createdTokens : current.createdPools;
+    const entry = list.find(
+      (item) => String((kind === "tokens" ? item.tokenAddress ?? item.txId ?? "" : item.txId ?? "")) === key,
+    );
+    if (!entry) throw new Error("Entrée introuvable.");
+    entry.wallet = wallet;
     await writeAtomic(current);
     return current;
   });

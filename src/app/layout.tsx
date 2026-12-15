@@ -5,7 +5,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Token Studio — Créer un token SPL",
   description:
-    "Interface non dépositaire pour créer un token SPL sur Solana : métadonnées, offre, autorités et frais de service configurables.",
+    "Outil personnel local, sans frais de service : création de tokens SPL, copie Pump.fun, pools Raydium et suivi de flux publics sur Solana.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 
+import { readBounded } from "@/lib/bounded";
+import { apiError } from "@/lib/errors";
 import { pinataEnabled, pinFile, pinJson } from "@/lib/ipfs";
 import { storeLocal } from "@/lib/storage";
 import { LIMITS, validateTokenForm } from "@/lib/validation";
@@ -32,9 +34,27 @@ function sniffImage(bytes: Uint8Array): "image/png" | "image/jpeg" | "image/webp
 }
 
 export async function POST(request: Request) {
+  // Borne AVANT le parsing multipart : le corps complet n'est jamais bufferisé au-delà du plafond.
+  const configuredLimit = Number(process.env.MAX_IMAGE_BYTES);
+  const imageLimit =
+    Number.isFinite(configuredLimit) && configuredLimit > 0
+      ? configuredLimit
+      : LIMITS.defaultMaxImageBytes;
+  const overhead = 1_000_000;
+  const totalCap = imageLimit + overhead;
+
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > totalCap) {
+    return apiError("Requête trop volumineuse.", 413, "validation");
+  }
+
+  const body = await readBounded(request.body, totalCap);
+  if (body === null) return apiError("Requête trop volumineuse.", 413, "validation");
+
   let form: FormData;
   try {
-    form = await request.formData();
+    const contentType = request.headers.get("content-type") ?? "multipart/form-data";
+    form = await new Response(body, { headers: { "content-type": contentType } }).formData();
   } catch {
     return fail("Formulaire multipart invalide.");
   }

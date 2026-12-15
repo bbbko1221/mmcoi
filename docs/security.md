@@ -1,0 +1,39 @@
+# Sécurité
+
+## Modèle local
+
+- Le serveur écoute uniquement sur `127.0.0.1` (`next dev/start -H 127.0.0.1`).
+- Le middleware ajoute une défense en profondeur : loopback par `Host`, rejection CSRF
+  (`Origin` / `Sec-Fetch-Site`), Basic Auth optionnelle à temps constant.
+- `ALLOW_REMOTE=true` sans `LOCAL_ACCESS_PASSWORD` est **refusé (503)**.
+- Si vous exposez l'outil : mot de passe **et** reverse-proxy TLS, le serveur restant lié à loopback.
+
+## Secrets
+
+- Tous les secrets vivent dans `.env.local` (gitignoré, ACL restreintes au compte local).
+- Aucun secret n'est envoyé au navigateur : RPC et Pinata passent par le serveur.
+- `XFEED_WS_TOKEN` n'est exposé que si `XFEED_ALLOW_CLIENT_TOKEN=true` **et** qu'il s'agit d'un
+  jeton client à courte durée, lecture seule, révocable.
+- Les clés partagées en clair doivent être révoquées et régénérées.
+
+## Entrées et fichiers
+
+- Upload : corps borné **avant** parsing (compteur sur le flux, annulation au plafond),
+  magic bytes PNG/JPEG/WebP vérifiés, description ≤ 1000 caractères.
+- Proxy RPC : corps ≤ 64 Ko lus en streaming borné, réponse ≤ 512 Ko refusée proprement
+  (jamais tronquée), allowlist de méthodes, lot ≤ 20.
+- Import d'image : allowlist d'hôtes exacte, HTTPS, `redirect: error`, lecture bornée à 4 Mio.
+- Fichiers locaux : segments validés (`uploads|metadata` + UUID), `nosniff`, cache `private`.
+
+## Transactions
+
+- Simulation obligatoire avant signature ; refus si échec.
+- Pour les pools : vérification du payeur et des programmes attendus avant signature.
+- Clés privées : jamais hors du wallet ; les keypairs de mint sont générées et signent localement.
+
+## CSP
+
+`frame-ancestors 'none'`, `X-Frame-Options: DENY`, `object-src 'none'`, `frame-src 'none'`.
+`connect-src` limité à same-origin (+ origine WebSocket configurée le cas échéant).
+`img-src https:` reste large car les icônes proviennent d'hôtes tiers arbitraires.
+`script-src 'unsafe-inline'` est requis par l'hydratation Next 15 sans nonce.
