@@ -1,9 +1,11 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { base58Decode } from "./liquidityTx";
+import { base58DecodeBytes } from "./liquidityTx";
 
 export const CPMM_PROGRAM_ID = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
 export const CPMM_CREATE_POOL_DISCRIMINATOR = [175, 175, 109, 31, 13, 152, 155, 237] as const;
+/** Longueur exacte des données `initialize` du SDK actuel (disc 8 + 2×u64 + openTime u64). */
+export const CPMM_CREATE_POOL_DATA_LENGTH = 32;
 
 export type DecodedInstructionLike = {
   programId: { toBase58(): string };
@@ -16,7 +18,8 @@ function decodeInstructionData(data: Uint8Array | string | undefined): Uint8Arra
   if (!data) return null;
   if (typeof data === "string") {
     try {
-      return base58Decode(data);
+      // Décodage générique exact : aucun padding (contrairement aux clés publiques).
+      return base58DecodeBytes(data);
     } catch {
       return null;
     }
@@ -27,7 +30,8 @@ function decodeInstructionData(data: Uint8Array | string | undefined): Uint8Arra
 /**
  * Identifie une création de pool CPMM dans des instructions au format
  * `getParsedTransaction` (data base58, accounts en PublicKey).
- * Exige : discriminant `initialize`, exactement 20 comptes, mints valides en positions 4/5.
+ * Exige : exactement 32 octets de données, discriminant `initialize`,
+ * exactement 20 comptes, mints valides en positions 4/5.
  */
 export function findCreatePoolInstruction(
   instructions: DecodedInstructionLike[],
@@ -35,7 +39,7 @@ export function findCreatePoolInstruction(
   for (const instruction of instructions) {
     if (instruction.programId.toBase58() !== CPMM_PROGRAM_ID) continue;
     const bytes = decodeInstructionData(instruction.data);
-    if (!bytes || bytes.length < 8) continue;
+    if (!bytes || bytes.length !== CPMM_CREATE_POOL_DATA_LENGTH) continue;
     if (!CPMM_CREATE_POOL_DISCRIMINATOR.every((byte, index) => bytes[index] === byte)) continue;
 
     const accounts = instruction.accounts ?? [];

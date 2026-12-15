@@ -8,7 +8,13 @@ import { byteLength, sanitizeHistoryEntry, validateTokenForm } from "../src/lib/
 import { categorizeByWallet } from "../src/lib/walletFilter";
 import { createWalletSession } from "../src/lib/walletSession";
 import { confirmSignature } from "../src/lib/confirmSignature";
-import { assertPreparedTransaction, base58Encode, sha256 } from "../src/lib/liquidityTx";
+import {
+  assertPreparedTransaction,
+  base58Decode as base58DecodePadded,
+  base58DecodeBytes,
+  base58Encode,
+  sha256,
+} from "../src/lib/liquidityTx";
 import { readJsonBounded } from "../src/lib/bounded";
 import type { TokenFormValues, TokenOptions } from "../src/lib/types";
 
@@ -43,6 +49,29 @@ test("byteLength compte les octets UTF-8", () => {
   assert.equal(byteLength("abc"), 3);
   assert.equal(byteLength("é"), 2);
   assert.equal(byteLength("🚀"), 4);
+});
+
+test("base58DecodeBytes : décodage exact sans padding, zéros initiaux préservés", () => {
+  const cases: number[][] = [
+    [],
+    [0],
+    [1],
+    [0, 0, 0],
+    [0, 1, 2, 255],
+    [255, 254, 253],
+    Array.from({ length: 32 }, (_, i) => (i * 7) % 256),
+    Array.from({ length: 33 }, (_, i) => (i * 13) % 256),
+    [0, 0, ...Array.from({ length: 31 }, (_, i) => i + 1)],
+  ];
+  for (const bytes of cases) {
+    const encoded = base58Encode(new Uint8Array(bytes));
+    assert.deepEqual([...base58DecodeBytes(encoded)], bytes, `round-trip ${bytes.length} octets`);
+  }
+  // Décodage orienté clé publique : complété à 32 octets (comportement séparé).
+  assert.equal(base58DecodePadded("2").length, 32);
+  assert.deepEqual([...base58DecodeBytes("2")], [1]);
+  assert.deepEqual([...base58DecodeBytes("111")], [0, 0, 0]);
+  assert.throws(() => base58DecodeBytes("0OIl"), /base58 invalide/);
 });
 
 test("nom accepté jusqu'à 32 octets, refusé au-delà", () => {
@@ -648,12 +677,18 @@ test("source créée dans la tx : le montant suit le mint vérifié, pas un déf
   );
 });
 
-function seedAccountData(lamports: bigint, space: bigint, owner: string, seed = "seed-de-test-32-caracteres-1234"): Uint8Array {
+function seedAccountData(
+  lamports: bigint,
+  space: bigint,
+  owner: string,
+  seed = "seed-de-test-32-caracteres-1234",
+  base = WALLET_A,
+): Uint8Array {
   const seedBytes = new TextEncoder().encode(seed);
   // Layout SDK réel : disc u32, base 32, longueur du seed u64, seed, lamports, space, owner.
   const data = new Uint8Array(4 + 32 + 8 + seedBytes.length + 8 + 8 + 32);
   data.set(u32Bytes(3), 0);
-  data.set(base58Decode(WALLET_A), 4);
+  data.set(base58Decode(base), 4);
   data.set(u64Bytes(BigInt(seedBytes.length)), 36);
   data.set(seedBytes, 44);
   const at = 44 + seedBytes.length;
@@ -788,7 +823,9 @@ test("seed : base et adresse dérivée vérifiées", () => {
       {
         programId: "11111111111111111111111111111111",
         keys,
-        metas: keys.map((_, i) => (i === 0 ? META_SEED[0] : META_SEED[1])),
+        metas: keys.map((_, i) =>
+          i === 0 ? META_SEED[0] : i === 2 ? { isSigner: true, isWritable: false } : META_SEED[1],
+        ),
         data: seedAccountData(102_039_280n, 165n, TOKEN_PROGRAM),
       },
     ],
@@ -805,6 +842,42 @@ test("seed : base et adresse dérivée vérifiées", () => {
     /adresse dérivée/,
   );
   assert.doesNotThrow(() => assertPreparedTransaction(mkTx([WALLET_A, DERIVED]), WALLET_A, expectedPool));
+
+  // Base explicite distincte du payeur (3e compte) : format SDK = signataire, non modifiable.
+  const OTHER_BASE = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+  const derivedFromAttackerInput = new Uint8Array(64 + seedBytes.length);
+  derivedFromAttackerInput.set(base58Decode(OTHER_BASE), 0);
+  derivedFromAttackerInput.set(seedBytes, 32);
+  derivedFromAttackerInput.set(base58Decode(TOKEN_PROGRAM), 32 + seedBytes.length);
+  const DERIVED_FROM_BASE = base58Encode(sha256(derivedFromAttackerInput));
+  const distinctBaseTx = (thirdMeta: { isSigner: boolean; isWritable: boolean }) => ({
+    feePayer: WALLET_A,
+    instructions: [
+      {
+        programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+        keys: cpmmKeys(),
+        data: cpmmData(),
+        metas: cpmmMetas(),
+      },
+      {
+        programId: "11111111111111111111111111111111",
+        keys: [WALLET_A, DERIVED_FROM_BASE, OTHER_BASE],
+        metas: [META_SEED[0], META_SEED[1], thirdMeta],
+        data: seedAccountData(102_039_280n, 165n, TOKEN_PROGRAM, "seed-de-test-32-caracteres-1234", OTHER_BASE),
+      },
+    ],
+  });
+  assert.doesNotThrow(() =>
+    assertPreparedTransaction(distinctBaseTx({ isSigner: true, isWritable: false }), WALLET_A, expectedPool),
+  );
+  assert.throws(
+    () => assertPreparedTransaction(distinctBaseTx({ isSigner: false, isWritable: false }), WALLET_A, expectedPool),
+    /permission signataire/,
+  );
+  assert.throws(
+    () => assertPreparedTransaction(distinctBaseTx({ isSigner: true, isWritable: true }), WALLET_A, expectedPool),
+    /permission modifiable/,
+  );
 });
 
 test("fixture SDK réelle Raydium : transaction figée acceptée, falsification refusée", async () => {

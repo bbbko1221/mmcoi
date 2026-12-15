@@ -35,7 +35,9 @@
   discriminant System **u32** (CreateAccount : lamports u64 @4, space u64 @12, owner @20..52 ;
   CreateAccountWithSeed : base 32 @4, longueur du seed **u64** @36, seed, puis
   lamports/space/owner décalés — base comparée au compte base de l'instruction et adresse
-  dérivée `sha256(base || seed || owner)` comparée au compte créé ;
+  dérivée `sha256(base || seed || owner)` comparée au compte créé ; permissions du compte
+  base explicite (3e) vérifiées : signataire et non modifiable quand il diffère du payeur
+  (format SDK) ;
   Transfer : lamports u64 @4) ; SPL Transfer (u8) `[source, destination, autorité]` et
   TransferChecked `[source, mint, destination, autorité]` (mint vérifié contre la source,
   autorité == wallet) ; longueurs binaires exactes imposées ; cumuls par mint vérifiés ;

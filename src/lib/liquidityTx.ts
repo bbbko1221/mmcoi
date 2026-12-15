@@ -118,7 +118,12 @@ function readU64(data: Uint8Array, offset: number): bigint {
   return value;
 }
 
-export function base58Decode(input: string): Uint8Array {
+/**
+ * Décodage Base58 générique de données binaires : restitue EXACTEMENT les octets
+ * décodés (zéros initiaux inclus), sans aucun padding. À utiliser pour les
+ * données d'instruction (longueurs arbitraires), jamais pour tronquer/padder.
+ */
+export function base58DecodeBytes(input: string): Uint8Array {
   let zeros = 0;
   while (zeros < input.length && input[zeros] === "1") zeros += 1;
   let value = 0n;
@@ -132,8 +137,21 @@ export function base58Decode(input: string): Uint8Array {
     body.unshift(Number(value % 256n));
     value /= 256n;
   }
-  const out = new Uint8Array(Math.max(32, zeros + body.length));
-  out.set(body, out.length - body.length);
+  const out = new Uint8Array(zeros + body.length);
+  out.set(body, zeros);
+  return out;
+}
+
+/**
+ * Décodage Base58 orienté clés publiques : complète à gauche jusqu'à 32 octets
+ * (les clés Solana en font toujours 32 ; une clé courte encodée perd ses zéros
+ * initiaux si on ne padde pas). Ne pas utiliser pour des données d'instruction.
+ */
+export function base58Decode(input: string): Uint8Array {
+  const bytes = base58DecodeBytes(input);
+  if (bytes.length >= 32) return bytes;
+  const out = new Uint8Array(32);
+  out.set(bytes, 32 - bytes.length);
   return out;
 }
 
@@ -614,12 +632,24 @@ export function assertPreparedTransaction(
         if (disc === 3 && (instruction.keys.length < 2 || instruction.keys.length > 3)) {
           throw new Error("Transaction refusée : CreateAccountWithSeed avec un nombre de comptes inattendu.");
         }
-        checkMetas(
-          instruction,
+        // Permissions (format SDK web3.js) :
+        // - CreateAccount : payeur et nouveau compte signataires et modifiables.
+        // - CreateAccountWithSeed : payeur signataire/modifiable, nouveau compte
+        //   modifiable ; le 3e compte (base explicite, distincte du payeur) est
+        //   signataire et NON modifiable. Si la base égale le payeur, seul le
+        //   statut de signataire est exigé (le SDK omet alors ce compte).
+        const seedMetas: Array<{ signer?: boolean; writable?: boolean }> =
           disc === 0
             ? [{ signer: true, writable: true }, { signer: true, writable: true }]
-            : [{ signer: true, writable: true }, { writable: true }],
-        );
+            : [{ signer: true, writable: true }, { writable: true }];
+        if (disc === 3 && instruction.keys.length === 3) {
+          seedMetas.push(
+            instruction.keys[2] === instruction.keys[0]
+              ? { signer: true }
+              : { signer: true, writable: false },
+          );
+        }
+        checkMetas(instruction, seedMetas);
         // CreateAccount (0) : lamports u64 @4, space u64 @12, owner @20..52.
         // CreateAccountWithSeed (3) : disc u32, base 32 @4, longueur du seed u64 @36,
         // seed, lamports/space/owner ensuite (offsets dynamiques).

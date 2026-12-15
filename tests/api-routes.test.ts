@@ -8,6 +8,7 @@ import { findCreatePoolInstruction } from "../src/lib/poolVerify";
 import { base58Encode } from "../src/lib/liquidityTx";
 import { GET as trendingGet } from "../src/app/api/trending/route";
 import { POST as uploadPost } from "../src/app/api/upload/route";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 
 function jsonRequest(url: string, body: unknown): Request {
   return new Request(url, {
@@ -102,6 +103,98 @@ test("verify : identification CPMM depuis des données Base58 (format getParsedT
   const wrongDisc = new Uint8Array(payload);
   wrongDisc[0] = 1;
   assert.equal(findCreatePoolInstruction([{ programId, data: base58Encode(wrongDisc), accounts }]), null);
+  // Longueur exacte exigée (32 octets) : discriminant seul ou payload trop long refusés.
+  assert.equal(findCreatePoolInstruction([{ programId, data: base58Encode(disc), accounts }]), null);
+  const tooLong = new Uint8Array(33);
+  tooLong.set(payload, 0);
+  assert.equal(findCreatePoolInstruction([{ programId, data: base58Encode(tooLong), accounts }]), null);
+  assert.equal(findCreatePoolInstruction([{ programId, data: payload.subarray(0, 31), accounts }]), null);
+});
+
+test("verify (POST) : parcours complet avec RPC simulé (succès, échec, non-signataire, CPMM malformé)", async () => {
+  process.env.SOLANA_RPC_URL = "https://rpc.example.test";
+  const wallet = Keypair.generate().publicKey;
+  const mint0 = new PublicKey("So11111111111111111111111111111111111111112");
+  const mint1 = new PublicKey("DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263");
+  const accounts = Array.from({ length: 20 }, (_, i) =>
+    i === 4 ? mint0 : i === 5 ? mint1 : Keypair.generate().publicKey,
+  );
+  const disc = [175, 175, 109, 31, 13, 152, 155, 237];
+  const payload32 = new Uint8Array(32);
+  payload32.set(disc, 0);
+
+  const mkTx = (opts: { err?: unknown; signer?: boolean; data?: string; accts?: PublicKey[] } = {}) =>
+    ({
+      slot: 123,
+      blockTime: 456,
+      meta: { err: opts.err ?? null },
+      transaction: {
+        message: {
+          accountKeys: [{ pubkey: wallet, signer: opts.signer ?? true, writable: true }],
+          instructions: [
+            {
+              programId: new PublicKey("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"),
+              data: opts.data ?? base58Encode(payload32),
+              accounts: opts.accts ?? accounts,
+            },
+          ],
+        },
+      },
+    }) as never;
+
+  const original = Connection.prototype.getParsedTransaction;
+  let nextTx: unknown = null;
+  Connection.prototype.getParsedTransaction = (async () => nextTx) as never;
+  try {
+    const call = () =>
+      verifyPost(
+        jsonRequest("http://127.0.0.1/api/pools/verify", {
+          wallet: wallet.toBase58(),
+          signature: "signature-simulee",
+        }),
+      );
+
+    // Transaction réussie, signée par le wallet, instruction CPMM valide (data base58, 32 o, 20 comptes).
+    nextTx = mkTx();
+    const ok = await call();
+    assert.equal(ok.status, 200);
+    const okBody = (await ok.json()) as { verified: boolean; operation: string; mints: string[] };
+    assert.equal(okBody.verified, true);
+    assert.equal(okBody.operation, "raydium_create_pool");
+    assert.deepEqual(okBody.mints, [mint0.toBase58(), mint1.toBase58()]);
+
+    // Transaction échouée on-chain.
+    nextTx = mkTx({ err: { InstructionError: [0, "Custom"] } });
+    const failed = await call();
+    assert.equal(failed.status, 400);
+    assert.equal(((await failed.json()) as { verified: boolean }).verified, false);
+
+    // Wallet présent mais non signataire.
+    nextTx = mkTx({ signer: false });
+    const notSigner = await call();
+    assert.equal(notSigner.status, 403);
+    assert.equal(((await notSigner.json()) as { verified: boolean }).verified, false);
+
+    // Instruction CPMM malformée : discriminant seul (8 octets au lieu de 32).
+    nextTx = mkTx({ data: base58Encode(new Uint8Array(disc)) });
+    const malformed = await call();
+    assert.equal(malformed.status, 400);
+    assert.equal(((await malformed.json()) as { verified: boolean }).verified, false);
+
+    // Instruction CPMM malformée : 19 comptes au lieu de 20.
+    nextTx = mkTx({ accts: accounts.slice(0, 19) });
+    const incomplete = await call();
+    assert.equal(incomplete.status, 400);
+    assert.equal(((await incomplete.json()) as { verified: boolean }).verified, false);
+
+    // Transaction introuvable.
+    nextTx = null;
+    const missing = await call();
+    assert.equal(missing.status, 404);
+    assert.equal(((await missing.json()) as { verified: boolean }).verified, false);
+  } finally {
+    Connection.prototype.getParsedTransaction = original;
+  }
 });
 
 test("upload : corps multipart au-delà du plafond refusé (413)", async () => {
