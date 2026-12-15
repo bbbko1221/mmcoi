@@ -297,14 +297,142 @@ test("intégrité transaction pool : transfert légitime accepté, détournement
   );
 });
 
-test("intégrité : transfert SOL excessif refusé", () => {
+test("intégrité : transfert SOL excessif refusé (format System officiel u32)", () => {
   const tx = poolTx(VAULT, 1_000_000n);
   tx.instructions.push({
     programId: "11111111111111111111111111111111",
     keys: [WALLET_A, VAULT],
-    data: new Uint8Array([2, ...u64Bytes(10_000_000_000n)]),
+    // Discriminant u32 (2), lamports u64 @4.
+    data: new Uint8Array([2, 0, 0, 0, ...u64Bytes(10_000_000_000n)]),
   });
   assert.throws(() => assertPreparedTransaction(tx, WALLET_A, expectedPool), /excessif/);
+});
+
+function u32Bytes(value: number): Uint8Array {
+  const out = new Uint8Array(4);
+  out[0] = value & 0xff;
+  out[1] = (value >> 8) & 0xff;
+  out[2] = (value >> 16) & 0xff;
+  out[3] = (value >> 24) & 0xff;
+  return out;
+}
+
+function base58Decode(input: string): Uint8Array {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let zeros = 0;
+  while (zeros < input.length && input[zeros] === "1") zeros += 1;
+  let value = 0n;
+  for (const char of input) value = value * 58n + BigInt(alphabet.indexOf(char));
+  const body: number[] = [];
+  while (value > 0n) {
+    body.unshift(Number(value % 256n));
+    value /= 256n;
+  }
+  const out = new Uint8Array(32);
+  out.set(body, 32 - body.length);
+  return out;
+}
+
+function createAccountData(lamports: bigint, space: bigint, owner: string): Uint8Array {
+  const data = new Uint8Array(52);
+  data.set(u32Bytes(0), 0);
+  data.set(u64Bytes(lamports), 4);
+  data.set(u64Bytes(space), 12);
+  data.set(base58Decode(owner), 20);
+  return data;
+}
+
+const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const CREATED = "Created1111111111111111111111111111111111";
+
+test("TransferChecked officiel [source, mint, destination, autorité] validé", () => {
+  const tx = {
+    feePayer: WALLET_A,
+    instructions: [
+      {
+        programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+        keys: [MINT_A, "So11111111111111111111111111111111111111112", VAULT],
+        data: new Uint8Array([1, 2, 3]),
+      },
+      {
+        programId: TOKEN_PROGRAM,
+        keys: [ATA_A, MINT_A, VAULT, WALLET_A],
+        // disc 12, montant u64 @1, décimales @9
+        data: new Uint8Array([12, ...u64Bytes(1_000_000n), 9]),
+      },
+    ],
+  };
+  assert.doesNotThrow(() => assertPreparedTransaction(tx, WALLET_A, expectedPool));
+
+  // Mint incohérent avec la source ATA_A.
+  const wrongMint = structuredClone(tx) as typeof tx;
+  wrongMint.instructions[1].keys = [ATA_A, "So11111111111111111111111111111111111111112", VAULT, WALLET_A];
+  assert.throws(() => assertPreparedTransaction(wrongMint, WALLET_A, expectedPool), /mint/);
+
+  // Destination réelle = 3e compte : si l'attaquant y est placé, refus.
+  const attackerDest = structuredClone(tx) as typeof tx;
+  attackerDest.instructions[1].keys = [ATA_A, MINT_A, ATTACKER, WALLET_A];
+  assert.throws(() => assertPreparedTransaction(attackerDest, WALLET_A, expectedPool), /destination/);
+
+  // Données trop courtes.
+  const short = structuredClone(tx) as typeof tx;
+  short.instructions[1].data = new Uint8Array([12, 1, 2]);
+  assert.throws(() => assertPreparedTransaction(short, WALLET_A, expectedPool), /trop courtes/);
+
+  // Comptes incomplets (3 au lieu de 4).
+  const missingKey = structuredClone(tx) as typeof tx;
+  missingKey.instructions[1].keys = [ATA_A, MINT_A, VAULT];
+  assert.throws(() => assertPreparedTransaction(missingKey, WALLET_A, expectedPool), /incomplet/);
+});
+
+test("CreateAccount officiel : lamports@4, space@12, owner@20..52", () => {
+  const base = poolTx(VAULT, 1_000_000n);
+  const withCreate = (data: Uint8Array) => ({
+    ...base,
+    instructions: [
+      ...base.instructions,
+      { programId: "11111111111111111111111111111111", keys: [WALLET_A, CREATED], data },
+    ],
+  });
+
+  // Compte token valide (space 165, propriétaire SPL Token).
+  assert.doesNotThrow(() =>
+    assertPreparedTransaction(
+      withCreate(createAccountData(2_039_280n, 165n, TOKEN_PROGRAM)),
+      WALLET_A,
+      expectedPool,
+    ),
+  );
+  // Propriétaire inattendu.
+  assert.throws(
+    () =>
+      assertPreparedTransaction(
+        withCreate(createAccountData(2_039_280n, 165n, ATTACKER_PADDED())),
+        WALLET_A,
+        expectedPool,
+      ),
+    /propriétaire/,
+  );
+  // Espace excessif.
+  assert.throws(
+    () =>
+      assertPreparedTransaction(
+        withCreate(createAccountData(2_039_280n, 9_999_999n, TOKEN_PROGRAM)),
+        WALLET_A,
+        expectedPool,
+      ),
+    /espace/,
+  );
+  // Données tronquées.
+  assert.throws(
+    () => assertPreparedTransaction(withCreate(new Uint8Array([0, 0, 0, 0, 1])), WALLET_A, expectedPool),
+    /trop courtes/,
+  );
+
+  function ATTACKER_PADDED(): string {
+    // Adresse base58 valide mais hors allowlist (32 octets non nuls uniques).
+    return "9hFfZ5eqkoJvU7dQy8mJ2pL4sN6tV8wX3cB5nM7kR1";
+  }
 });
 
 test("readJsonBounded : borne appliquée avant parsing", async () => {

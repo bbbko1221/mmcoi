@@ -68,7 +68,7 @@ export type ExpectedPool = {
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
-function base58Encode(bytes: Uint8Array): string {
+export function base58Encode(bytes: Uint8Array): string {
   let zeros = 0;
   while (zeros < bytes.length && bytes[zeros] === 0) zeros += 1;
   let value = 0n;
@@ -81,6 +81,21 @@ function base58Encode(bytes: Uint8Array): string {
   return "1".repeat(zeros) + encoded;
 }
 
+function requireLength(data: Uint8Array, min: number, label: string): void {
+  if (data.length < min) {
+    throw new Error(`Transaction refusée : données ${label} trop courtes.`);
+  }
+}
+
+function readU32(data: Uint8Array, offset: number): number {
+  return (
+    (data[offset] ?? 0) |
+    ((data[offset + 1] ?? 0) << 8) |
+    ((data[offset + 2] ?? 0) << 16) |
+    ((data[offset + 3] ?? 0) << 24)
+  ) >>> 0;
+}
+
 function readU64(data: Uint8Array, offset: number): bigint {
   let value = 0n;
   for (let i = 0; i < 8; i += 1) {
@@ -90,22 +105,31 @@ function readU64(data: Uint8Array, offset: number): bigint {
 }
 
 const RENT_BUFFER = 30_000_000n;
+const MAX_ACCOUNT_SPACE = 10_240n;
+
+/** Discriminant System Program : u32 little-endian (CreateAccount=0, Transfer=2). */
+function systemDisc(instruction: PreparedInstructionLike): number {
+  requireLength(instruction.data, 4, "System");
+  return readU32(instruction.data, 0);
+}
 
 /**
- * Validation d'intégrité d'une transaction préparée côté serveur, AVANT signature.
+ * Validation d-intégrité d-une transaction préparée côté serveur, AVANT signature.
  *
- * Contrôles effectués :
- * - payeur == wallet connecté ;
- * - programmes ∈ allowlist CPMM/Token/ATA/ComputeBudget/System/Rent ;
- * - (mode pool) exactement 1 instruction CPMM contenant les deux mints attendus ;
- * - transferts SPL : source ∈ {ATA A, ATA B, compte créé dans la tx}, destination ∈
- *   {comptes de l'instruction CPMM, compte créé}, montant == montant attendu pour la source ;
- * - transferts System : destination ∈ {comptes CPMM, compte créé}, montant ≤ amountB + marge rent ;
- * - autres discriminants Token/System refusés.
+ * Formats officiels appliqués :
+ * - System Program : discriminant u32 ; CreateAccount = lamports u64 @4, space u64 @12,
+ *   owner 32 octets @20..52 ; Transfer = lamports u64 @4.
+ * - SPL Token : discriminant u8 ; Transfer (3) = [source, destination, autorité] + montant u64 @1 ;
+ *   TransferChecked (12) = [source, mint, destination, autorité] + montant u64 @1 + décimales @9.
  *
- * Limite résiduelle : les données internes de l'instruction CPMM (encodage SDK) ne sont pas
+ * Contrôles : payeur == wallet ; programmes allowlistés ; (mode pool) exactement 1 instruction
+ * CPMM contenant les deux mints attendus ; transferts token uniquement depuis les ATA attendues
+ * (ou un compte créé dans la tx) vers les coffres du pool / compte créé, montant exact ;
+ * TransferChecked vérifie en outre que le mint correspond à la source ; transferts SOL bornés.
+ *
+ * Limite résiduelle : les données internes de l-instruction CPMM (encodage SDK) ne sont pas
  * décodées champ par champ ; la simulation (`simulateTransaction`) reste appliquée en amont.
- * Sans `expected` (transaction de préparation ATA), tout transfert ou instruction CPMM est refusé.
+ * Sans `expected` (préparation ATA), tout transfert ou instruction CPMM est refusé.
  */
 export function assertPreparedTransaction(
   transaction: PreparedTransactionLike,
@@ -121,6 +145,9 @@ export function assertPreparedTransaction(
   for (const instruction of transaction.instructions) {
     if (!ALLOWED_POOL_PROGRAMS.has(instruction.programId)) {
       throw new Error(`Transaction refusée : programme inattendu ${instruction.programId}.`);
+    }
+    if (instruction.data.length === 0) {
+      throw new Error("Transaction refusée : instruction sans données.");
     }
   }
 
@@ -139,7 +166,12 @@ export function assertPreparedTransaction(
 
   const created = new Set<string>();
   for (const instruction of transaction.instructions) {
-    if (instruction.programId === SYSTEM_PROGRAM_ID && instruction.data[0] === 0 && instruction.keys[1]) {
+    if (
+      instruction.programId === SYSTEM_PROGRAM_ID &&
+      instruction.data.length >= 4 &&
+      readU32(instruction.data, 0) === 0 &&
+      instruction.keys[1]
+    ) {
       created.add(instruction.keys[1]);
     }
   }
@@ -149,15 +181,18 @@ export function assertPreparedTransaction(
     key === expected?.ataA || key === expected?.ataB || created.has(key);
 
   for (const instruction of transaction.instructions) {
-    const disc = instruction.data[0];
-
     if (instruction.programId === TOKEN_PROGRAM_ID_BASE58) {
       if (!expected) {
         throw new Error("Transaction refusée : instruction Token inattendue dans la préparation.");
       }
-      if (disc === 3 || disc === 12) {
+      const disc = instruction.data[0];
+
+      if (disc === 3) {
+        // Transfer : [source, destination, autorité], montant u64 @1.
+        requireLength(instruction.data, 9, "Transfer");
+        if (instruction.keys.length < 3) throw new Error("Transaction refusée : Transfer incomplet.");
         const [source, dest] = instruction.keys;
-        if (!source || !dest || !isKnownSource(source) || !isVaultDest(dest)) {
+        if (!isKnownSource(source) || !isVaultDest(dest)) {
           throw new Error("Transaction refusée : transfert token vers une destination inattendue.");
         }
         const amount = readU64(instruction.data, 1);
@@ -165,10 +200,39 @@ export function assertPreparedTransaction(
         if (amount !== wanted) {
           throw new Error("Transaction refusée : montant du transfert token inattendu.");
         }
+      } else if (disc === 12) {
+        // TransferChecked : [source, mint, destination, autorité], montant u64 @1, décimales @9.
+        requireLength(instruction.data, 10, "TransferChecked");
+        if (instruction.keys.length < 4) throw new Error("Transaction refusée : TransferChecked incomplet.");
+        const [source, mint, dest] = instruction.keys;
+        if (!isKnownSource(source) || !isVaultDest(dest)) {
+          throw new Error("Transaction refusée : transfert token vers une destination inattendue.");
+        }
+        const wantedMint =
+          source === expected.ataA
+            ? expected.mintA
+            : source === expected.ataB
+              ? expected.mintB
+              : null;
+        if (wantedMint && mint !== wantedMint) {
+          throw new Error("Transaction refusée : mint du transfert vérifié incohérent avec la source.");
+        }
+        if (!wantedMint && mint !== expected.mintA && mint !== expected.mintB) {
+          throw new Error("Transaction refusée : mint du transfert vérifié inattendu.");
+        }
+        const amount = readU64(instruction.data, 1);
+        const wanted = source === expected.ataA ? expected.amountA : expected.amountB;
+        if (amount !== wanted) {
+          throw new Error("Transaction refusée : montant du transfert token inattendu.");
+        }
       } else if (disc === 1 || disc === 9) {
-        // InitializeAccount / CloseAccount : uniquement sur un compte créé dans la tx.
+        // InitializeAccount / CloseAccount : uniquement sur un compte créé dans la tx ;
+        // CloseAccount doit reverser au wallet.
         if (!instruction.keys[0] || !created.has(instruction.keys[0])) {
           throw new Error("Transaction refusée : instruction Token non autorisée.");
+        }
+        if (disc === 9 && instruction.keys[1] !== wallet) {
+          throw new Error("Transaction refusée : fermeture de compte vers un tiers.");
         }
       } else {
         throw new Error("Transaction refusée : instruction Token non autorisée.");
@@ -177,9 +241,13 @@ export function assertPreparedTransaction(
     }
 
     if (instruction.programId === SYSTEM_PROGRAM_ID) {
+      const disc = systemDisc(instruction);
       if (disc === 0) {
-        const lamports = readU64(instruction.data, 1);
-        const owner = base58Encode(instruction.data.subarray(17, 49));
+        // CreateAccount : lamports u64 @4, space u64 @12, owner @20..52.
+        requireLength(instruction.data, 52, "CreateAccount");
+        const lamports = readU64(instruction.data, 4);
+        const space = readU64(instruction.data, 12);
+        const owner = base58Encode(instruction.data.subarray(20, 52));
         const allowedOwners = new Set([
           TOKEN_PROGRAM_ID_BASE58,
           ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -188,13 +256,18 @@ export function assertPreparedTransaction(
         if (!allowedOwners.has(owner)) {
           throw new Error("Transaction refusée : propriétaire de compte créé inattendu.");
         }
+        if (space > MAX_ACCOUNT_SPACE) {
+          throw new Error("Transaction refusée : espace de compte créé excessif.");
+        }
         if (expected && lamports > expected.amountB + RENT_BUFFER + 10_000_000n) {
           throw new Error("Transaction refusée : lamports créés excessifs.");
         }
       } else if (disc === 2) {
+        // Transfer : lamports u64 @4.
+        requireLength(instruction.data, 12, "Transfer System");
         if (!expected) throw new Error("Transaction refusée : transfert SOL inattendu en préparation.");
         const dest = instruction.keys[1];
-        const lamports = readU64(instruction.data, 1);
+        const lamports = readU64(instruction.data, 4);
         if (!dest || !isVaultDest(dest)) {
           throw new Error("Transaction refusée : transfert SOL vers une destination inattendue.");
         }
@@ -208,8 +281,13 @@ export function assertPreparedTransaction(
     }
 
     if (instruction.programId === ASSOCIATED_TOKEN_PROGRAM_ID) {
-      // Création d'ATA : discrimine uniquement les comptes attendus quand fournis.
-      if (expected && instruction.keys[1] && expected.ataA && instruction.keys[1] !== expected.ataA && instruction.keys[1] !== expected.ataB) {
+      if (
+        expected &&
+        instruction.keys[1] &&
+        expected.ataA &&
+        instruction.keys[1] !== expected.ataA &&
+        instruction.keys[1] !== expected.ataB
+      ) {
         throw new Error("Transaction refusée : ATA inattendue.");
       }
     }

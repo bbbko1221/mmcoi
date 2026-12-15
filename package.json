@@ -17,7 +17,7 @@
     "test:services": "tsx scripts/services-check.ts",
     "test:client": "tsx scripts/client-flow-check.ts",
     "test:wallet": "tsx scripts/wallet-flow-check.ts",
-    "test": "node --import tsx --test tests/",
+    "test": "node --import tsx --test tests/unit.test.ts tests/api-routes.test.ts",
     "test:backtest": "tsx scripts/backtest-check.ts",
     "diag:services": "tsx scripts/services-check.ts",
     "diag:pump": "tsx scripts/pump-build-check.ts",
