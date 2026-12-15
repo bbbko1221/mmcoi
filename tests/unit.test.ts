@@ -8,7 +8,7 @@ import { byteLength, sanitizeHistoryEntry, validateTokenForm } from "../src/lib/
 import { categorizeByWallet } from "../src/lib/walletFilter";
 import { createWalletSession } from "../src/lib/walletSession";
 import { confirmSignature } from "../src/lib/confirmSignature";
-import { assertPreparedTransaction } from "../src/lib/liquidityTx";
+import { assertPreparedTransaction, base58Encode, sha256 } from "../src/lib/liquidityTx";
 import { readJsonBounded } from "../src/lib/bounded";
 import type { TokenFormValues, TokenOptions } from "../src/lib/types";
 
@@ -251,6 +251,7 @@ function u64Bytes(value: bigint): Uint8Array {
 
 const MINT_A = WALLET_B;
 const ATA_A = "AtaA1111111111111111111111111111111111111";
+const ATA_B = "AtaB1111111111111111111111111111111111111";
 const VAULT = "Vault11111111111111111111111111111111111";
 const ATTACKER = "Attacker1111111111111111111111111111111";
 
@@ -274,13 +275,37 @@ function cpmmData(amountA = 1_000_000n, amountB = 100_000_000n): Uint8Array {
   return data;
 }
 
+function cpmmKeys(): string[] {
+  const sorted = [MINT_A, "So11111111111111111111111111111111111111112"].sort((a, b) => {
+    const ba = base58Decode(a);
+    const bb = base58Decode(b);
+    for (let i = 0; i < 32; i += 1) {
+      const diff = ba[i] - bb[i];
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  });
+  const ataFor = (mint: string) => (mint === MINT_A ? ATA_A : ATA_B);
+  return [
+    WALLET_A,
+    "Config111111111111111111111111111111111111",
+    "Pool11111111111111111111111111111111111111",
+    "Auth11111111111111111111111111111111111111",
+    sorted[0],
+    sorted[1],
+    VAULT,
+    ataFor(sorted[0]),
+    ataFor(sorted[1]),
+  ];
+}
+
 function poolTx(dest: string, amount: bigint) {
   return {
     feePayer: WALLET_A,
     instructions: [
       {
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
-        keys: [MINT_A, "So11111111111111111111111111111111111111112", VAULT],
+        keys: cpmmKeys(),
         data: cpmmData(),
       },
       {
@@ -298,6 +323,7 @@ const expectedPool = {
   amountA: 1_000_000n,
   amountB: 100_000_000n,
   ataA: ATA_A,
+  ataB: ATA_B,
 };
 
 test("intégrité transaction pool : transfert légitime accepté, détournement refusé", () => {
@@ -371,7 +397,7 @@ test("TransferChecked officiel [source, mint, destination, autorité] validé", 
     instructions: [
       {
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
-        keys: [MINT_A, "So11111111111111111111111111111111111111112", VAULT],
+        keys: cpmmKeys(),
         data: cpmmData(),
       },
       {
@@ -461,7 +487,7 @@ test("source créée dans la tx : le montant suit le mint vérifié, pas un déf
     instructions: [
       {
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
-        keys: [MINT_A, "So11111111111111111111111111111111111111112", VAULT],
+        keys: cpmmKeys(),
         data: cpmmData(),
       },
       {
@@ -538,12 +564,13 @@ test("source créée dans la tx : le montant suit le mint vérifié, pas un déf
 
 function seedAccountData(lamports: bigint, space: bigint, owner: string, seed = "seed-de-test-32-caracteres-1234"): Uint8Array {
   const seedBytes = new TextEncoder().encode(seed);
-  const data = new Uint8Array(4 + 32 + 4 + seedBytes.length + 8 + 8 + 32);
+  // Layout SDK réel : disc u32, base 32, longueur du seed u64, seed, lamports, space, owner.
+  const data = new Uint8Array(4 + 32 + 8 + seedBytes.length + 8 + 8 + 32);
   data.set(u32Bytes(3), 0);
   data.set(base58Decode(WALLET_A), 4);
-  data.set(u32Bytes(seedBytes.length), 36);
-  data.set(seedBytes, 40);
-  const at = 40 + seedBytes.length;
+  data.set(u64Bytes(BigInt(seedBytes.length)), 36);
+  data.set(seedBytes, 44);
+  const at = 44 + seedBytes.length;
   data.set(u64Bytes(lamports), at);
   data.set(u64Bytes(space), at + 8);
   data.set(base58Decode(owner), at + 16);
@@ -551,7 +578,14 @@ function seedAccountData(lamports: bigint, space: bigint, owner: string, seed = 
 }
 
 test("transaction SDK réelle (WSOL temporaire) : CreateAccountWithSeed accepté, montants CPMM vérifiés", () => {
-  const TEMP = "TempWSOL11111111111111111111111111111111";
+  const seedBytes = new TextEncoder().encode("seed-de-test-32-caracteres-1234");
+  const derivedInput = new Uint8Array(32 + seedBytes.length + 32);
+  derivedInput.set(base58Decode(WALLET_A), 0);
+  derivedInput.set(seedBytes, 32);
+  derivedInput.set(base58Decode(TOKEN_PROGRAM), 32 + seedBytes.length);
+  const TEMP = base58Encode(sha256(derivedInput));
+  const cpmmKeysWithTemp = cpmmKeys();
+  cpmmKeysWithTemp[7] = TEMP; // compte WSOL temporaire créé par seed (position userVault du mint trié 0)
   const base = {
     feePayer: WALLET_A,
     instructions: [
@@ -567,7 +601,7 @@ test("transaction SDK réelle (WSOL temporaire) : CreateAccountWithSeed accepté
       },
       {
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
-        keys: [WALLET_A, MINT_A, "So11111111111111111111111111111111111111112", VAULT, TEMP],
+        keys: cpmmKeysWithTemp,
         data: cpmmData(),
       },
       {
@@ -598,6 +632,125 @@ test("bornes cumulatives et ComputeBudget", () => {
     data: new Uint8Array([3, ...u64Bytes(99_000_000n)]),
   });
   assert.throws(() => assertPreparedTransaction(tx, WALLET_A, expectedPool), /prix d'unité/);
+});
+
+test("identité CPMM : discriminant et positions des mints vérifiés", () => {
+  const wrongDisc = poolTx(VAULT, 1_000_000n);
+  wrongDisc.instructions[0].data = new Uint8Array(wrongDisc.instructions[0].data);
+  wrongDisc.instructions[0].data[0] = 1;
+  assert.throws(() => assertPreparedTransaction(wrongDisc, WALLET_A, expectedPool), /discriminant/);
+
+  const swapped = poolTx(VAULT, 1_000_000n);
+  const keys = swapped.instructions[0].keys;
+  [keys[4], keys[5]] = [keys[5], keys[4]];
+  assert.throws(() => assertPreparedTransaction(swapped, WALLET_A, expectedPool), /positions des mints/);
+});
+
+test("autorités vérifiées : Transfer, TransferChecked, InitializeAccount", () => {
+  const badTransfer = poolTx(VAULT, 1_000_000n);
+  badTransfer.instructions[1].keys[2] = ATTACKER;
+  assert.throws(() => assertPreparedTransaction(badTransfer, WALLET_A, expectedPool), /autorité du transfert/);
+
+  const badChecked = poolTx(VAULT, 1_000_000n);
+  badChecked.instructions[1] = {
+    programId: TOKEN_PROGRAM,
+    keys: [ATA_A, MINT_A, VAULT, ATTACKER],
+    data: new Uint8Array([12, ...u64Bytes(1_000_000n), 9]),
+  };
+  assert.throws(() => assertPreparedTransaction(badChecked, WALLET_A, expectedPool), /autorité du transfert vérifié/);
+
+  const badInit = poolTx(VAULT, 1_000_000n);
+  badInit.instructions.unshift(
+    {
+      programId: "11111111111111111111111111111111",
+      keys: [WALLET_A, CREATED],
+      data: createAccountData(2_039_280n, 165n, TOKEN_PROGRAM),
+    },
+    {
+      programId: TOKEN_PROGRAM,
+      keys: [CREATED, MINT_A, ATTACKER],
+      data: new Uint8Array([1]),
+    },
+  );
+  assert.throws(() => assertPreparedTransaction(badInit, WALLET_A, expectedPool), /autorité du compte créé/);
+});
+
+test("seed : base et adresse dérivée vérifiées", () => {
+  const seedBytes = new TextEncoder().encode("seed-de-test-32-caracteres-1234");
+  const derivedInput = new Uint8Array(64 + seedBytes.length);
+  derivedInput.set(base58Decode(WALLET_A), 0);
+  derivedInput.set(seedBytes, 32);
+  derivedInput.set(base58Decode(TOKEN_PROGRAM), 32 + seedBytes.length);
+  const DERIVED = base58Encode(sha256(derivedInput));
+
+  const mkTx = (keys: string[]) => ({
+    feePayer: WALLET_A,
+    instructions: [
+      {
+        programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+        keys: cpmmKeys(),
+        data: cpmmData(),
+      },
+      {
+        programId: "11111111111111111111111111111111",
+        keys,
+        data: seedAccountData(102_039_280n, 165n, TOKEN_PROGRAM),
+      },
+    ],
+  });
+
+  // Base explicite (3e compte) différente de la base encodée dans la data.
+  assert.throws(
+    () => assertPreparedTransaction(mkTx([WALLET_A, DERIVED, ATTACKER]), WALLET_A, expectedPool),
+    /compte base/,
+  );
+  // Compte créé différent de l'adresse dérivée sha256(base || seed || owner).
+  assert.throws(
+    () => assertPreparedTransaction(mkTx([WALLET_A, CREATED]), WALLET_A, expectedPool),
+    /adresse dérivée/,
+  );
+  assert.doesNotThrow(() => assertPreparedTransaction(mkTx([WALLET_A, DERIVED]), WALLET_A, expectedPool));
+});
+
+test("fixture SDK réelle Raydium : transaction figée acceptée, falsification refusée", async () => {
+  const { Transaction } = await import("@solana/web3.js");
+  const raw = readFileSync(new URL("./fixtures/raydium-pool.json", import.meta.url), "utf8");
+  const fixture = JSON.parse(raw) as {
+    txBase64: string;
+    owner: string;
+    mintA: string;
+    mintB: string;
+    amountA: string;
+    amountB: string;
+    ataA: string;
+    ataB: string;
+  };
+  const tx = Transaction.from(Buffer.from(fixture.txBase64, "base64"));
+  const like = {
+    feePayer: tx.feePayer?.toBase58() ?? null,
+    instructions: tx.instructions.map((i) => ({
+      programId: i.programId.toBase58(),
+      keys: i.keys.map((k) => k.pubkey.toBase58()),
+      data: new Uint8Array(i.data),
+    })),
+  };
+  const expected = {
+    mintA: fixture.mintA,
+    mintB: fixture.mintB,
+    amountA: BigInt(fixture.amountA),
+    amountB: BigInt(fixture.amountB),
+    ataA: fixture.ataA,
+    ataB: fixture.ataB,
+  };
+  assert.doesNotThrow(() => assertPreparedTransaction(like, fixture.owner, expected));
+
+  // Falsification : un octet du montant CPMM.
+  const tampered = structuredClone(like);
+  tampered.instructions = tampered.instructions.map((i) => ({ ...i, data: new Uint8Array(i.data), keys: [...i.keys] }));
+  const cpmm = tampered.instructions.find((i) => i.programId === "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C");
+  assert.ok(cpmm);
+  cpmm.data[8] ^= 0xff;
+  assert.throws(() => assertPreparedTransaction(tampered, fixture.owner, expected), /montants de création/);
 });
 
 test("readJsonBounded : borne appliquée avant parsing", async () => {

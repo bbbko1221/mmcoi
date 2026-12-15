@@ -30,7 +30,9 @@
 - Simulation obligatoire avant signature ; refus si échec.
 - Pour les pools (`assertPreparedTransaction`, formats officiels) : payeur == wallet ;
   discriminant System **u32** (CreateAccount : lamports u64 @4, space u64 @12, owner @20..52 ;
-  CreateAccountWithSeed : seed à longueur variable puis lamports/space/owner décalés ;
+  CreateAccountWithSeed : base 32 @4, longueur du seed **u64** @36, seed, puis
+  lamports/space/owner décalés — base comparée au compte base de l'instruction et adresse
+  dérivée `sha256(base || seed || owner)` comparée au compte créé ;
   Transfer : lamports u64 @4) ; SPL Transfer (u8) `[source, destination, autorité]` et
   TransferChecked `[source, mint, destination, autorité]` (mint vérifié contre la source) ;
   exactement 1 instruction CPMM contenant les deux mints attendus **et les montants attendus**
