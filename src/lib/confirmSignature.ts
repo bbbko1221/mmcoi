@@ -7,6 +7,18 @@ export type ConfirmOptions = {
   sleep?: (ms: number) => Promise<void>;
 };
 
+const ONCHAIN_REJECTION_PREFIX = "Transaction rejetée on-chain:";
+
+/**
+ * Classe un échec de confirmation pour le statut d'historique immédiat :
+ * rejet explicite on-chain → "failed" ; timeout/RPC/indéterminé → "unknown"
+ * (la réconciliation au chargement peut ensuite trancher).
+ */
+export function signatureFailureStatus(error: unknown): "failed" | "unknown" {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.startsWith(ONCHAIN_REJECTION_PREFIX) ? "failed" : "unknown";
+}
+
 function isRateLimited(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /429|too many requests|rate limit|-32429|-32005/i.test(message);
@@ -41,7 +53,7 @@ export async function confirmSignature(
       if (status) {
         if (status.err) {
           throw new Error(
-            `Transaction rejetée on-chain: ${JSON.stringify(status.err).slice(0, 300)}`,
+            `${ONCHAIN_REJECTION_PREFIX} ${JSON.stringify(status.err).slice(0, 300)}`,
           );
         }
         if (
@@ -53,7 +65,7 @@ export async function confirmSignature(
         }
       }
     } catch (error) {
-      if (error instanceof Error && error.message.startsWith("Transaction rejetée")) throw error;
+      if (error instanceof Error && error.message.startsWith(ONCHAIN_REJECTION_PREFIX)) throw error;
       if (!isRateLimited(error)) throw error;
       lastRateLimit = error instanceof Error ? error.message : String(error);
     }

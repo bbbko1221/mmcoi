@@ -5,7 +5,7 @@ import type { Transaction } from "@solana/web3.js";
 
 import { rpcEndpoint } from "@/lib/clientRpc";
 import { RAYDIUM_CPMM_PROGRAM_ID, WSOL_MINT } from "@/lib/constants";
-import { confirmSignature } from "@/lib/confirmSignature";
+import { confirmSignature, signatureFailureStatus } from "@/lib/confirmSignature";
 import {
   assertPreparedTransaction,
   buildPoolConfirmMessage,
@@ -94,32 +94,67 @@ export function useLiquidityActions(
           ataB: getAssociatedTokenAddressSync(new PublicKey(WSOL), walletPub).toBase58(),
         };
 
+        const toLike = (tx: InstanceType<typeof Transaction>) => ({
+          feePayer: tx.feePayer?.toBase58() ?? null,
+          instructions: tx.instructions.map((i) => ({
+            programId: i.programId.toBase58(),
+            keys: i.keys.map((k) => k.pubkey.toBase58()),
+            data: new Uint8Array(i.data),
+            metas: i.keys.map((k) => ({ isSigner: k.isSigner, isWritable: k.isWritable })),
+          })),
+        });
+        const snapshotOf = (like: ReturnType<typeof toLike>) =>
+          JSON.stringify({
+            feePayer: like.feePayer,
+            instructions: like.instructions.map((i) => ({
+              programId: i.programId,
+              keys: i.keys,
+              data: [...i.data],
+              metas: i.metas,
+            })),
+          });
+
         const send = async (
           encoded: string,
           expected?: ExpectedPool,
           onSent?: (signature: string) => Promise<void>,
           onConfirmed?: (signature: string, slot: number) => Promise<void>,
+          onConfirmFailed?: (signature: string, status: "failed" | "unknown") => Promise<void>,
         ): Promise<string> => {
           const transaction = Transaction.from(Buffer.from(encoded, "base64"));
-          assertPreparedTransaction(
-            {
-              feePayer: transaction.feePayer?.toBase58() ?? null,
-              instructions: transaction.instructions.map((i) => ({
-                programId: i.programId.toBase58(),
-                keys: i.keys.map((k) => k.pubkey.toBase58()),
-                data: new Uint8Array(i.data),
-                metas: i.keys.map((k) => ({ isSigner: k.isSigner, isWritable: k.isWritable })),
-              })),
-            },
-            wallet.address as string,
-            expected,
-          );
+          const validatedLike = toLike(transaction);
+          assertPreparedTransaction(validatedLike, wallet.address as string, expected);
           const simulation = await simulateTransaction(connection, transaction);
           if (!simulation.ok) throw new Error(formatSimulation(simulation));
           const signed = await wallet.signTransaction(transaction);
+          // Défense en profondeur : la transaction SORTANT du wallet est revalidée
+          // contre le contrat complet et comparée octet pour octet (hors signatures)
+          // à celle qui a été validée et simulée. Toute modification du wallet
+          // ou d'un intermédiaire entre validation et envoi est donc refusée.
+          const signedLike = toLike(signed);
+          assertPreparedTransaction(signedLike, wallet.address as string, expected);
+          if (snapshotOf(signedLike) !== snapshotOf(validatedLike)) {
+            throw new Error("Transaction refusée : la transaction signée diffère de la transaction validée.");
+          }
+          const payerSignature = signed.signatures.find((entry) =>
+            entry.publicKey.equals(walletPub),
+          )?.signature;
+          if (!payerSignature) {
+            throw new Error("Transaction refusée : signature du payeur absente après signature wallet.");
+          }
           const sig = await connection.sendRawTransaction(signed.serialize(), { maxRetries: 5 });
           if (onSent) await onSent(sig).catch(() => undefined);
-          const status = await confirmSignature(connection, sig);
+          let status: Awaited<ReturnType<typeof confirmSignature>>;
+          try {
+            status = await confirmSignature(connection, sig);
+          } catch (error) {
+            // Statut immédiat (failed/unknown), comme le parcours token ;
+            // la réconciliation au chargement affinera ensuite si besoin.
+            if (onConfirmFailed) {
+              await onConfirmFailed(sig, signatureFailureStatus(error)).catch(() => undefined);
+            }
+            throw error;
+          }
           if (onConfirmed) await onConfirmed(sig, status.slot).catch(() => undefined);
           return sig;
         };
@@ -238,6 +273,12 @@ export function useLiquidityActions(
                   slot,
                 });
               },
+              async (sig, failureStatus) => {
+                await updatePool(sig, {
+                  status: failureStatus,
+                  statusCheckedAt: new Date().toISOString(),
+                });
+              },
             ),
           );
         }
@@ -307,9 +348,15 @@ export function useLiquidityActions(
         });
       } catch {
         try {
+          const verifiedMints = Array.isArray(result.mints) ? result.mints : [];
           await appendPool({
             txId: result.signature,
             dex: "verified",
+            // Les mints identifiés on-chain sont conservés : sans entrée
+            // préexistante, ce fallback est la seule trace de la paire vérifiée.
+            ...(verifiedMints.length === 2
+              ? { mintA: String(verifiedMints[0]), mintB: String(verifiedMints[1]) }
+              : {}),
             programs: result.programs,
             status: "confirmed",
             verifiedAt: new Date().toISOString(),

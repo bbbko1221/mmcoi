@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { byteLength, sanitizeHistoryEntry, validateTokenForm } from "../src/lib/validation";
 import { categorizeByWallet } from "../src/lib/walletFilter";
 import { createWalletSession } from "../src/lib/walletSession";
-import { confirmSignature } from "../src/lib/confirmSignature";
+import { confirmSignature, signatureFailureStatus } from "../src/lib/confirmSignature";
 import {
   assertPreparedTransaction,
   base58Decode as base58DecodePadded,
@@ -251,6 +251,13 @@ test("confirmSignature : retry borné sur 429 puis succès", async () => {
   });
   assert.equal(calls, 3);
   assert.equal(status.confirmationStatus, "confirmed");
+});
+
+test("signatureFailureStatus : rejet on-chain = failed, timeout/RPC = unknown", () => {
+  assert.equal(signatureFailureStatus(new Error('Transaction rejetée on-chain: {"InstructionError":[0,"Custom"]}')), "failed");
+  assert.equal(signatureFailureStatus(new Error("Confirmation non obtenue dans le délai imparti")), "unknown");
+  assert.equal(signatureFailureStatus(new Error("ECONNREFUSED")), "unknown");
+  assert.equal(signatureFailureStatus("429 Too Many Requests"), "unknown");
 });
 
 test("confirmSignature : erreur non-429 propagée immédiatement", async () => {

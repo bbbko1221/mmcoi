@@ -49,6 +49,45 @@
   compte destinataire des LP ne sont pas décodés champ par champ (la simulation reste appliquée).
 - Clés privées : jamais hors du wallet ; les keypairs de mint sont générées et signent localement.
 
+### Parcours transactionnel complet (pool) et niveaux de preuve
+
+Le parcours est chaîné sans point de passage non contrôlé :
+1. **Préparation** serveur (`/api/pools/raydium/prepare`, format SDK épinglé
+   `@raydium-io/raydium-sdk-v2 ^0.2.88-alpha`, transaction legacy) — montants,
+   décimales et configuration CPMM relus on-chain à la préparation.
+2. **Validation locale** (`assertPreparedTransaction`) sur la transaction
+   désérialisée, AVANT simulation et confirmation utilisateur (frais affichés =
+   frais de la configuration réellement préparée).
+3. **Simulation** obligatoire (`simulateTransaction`) avant signature.
+4. **Signature wallet**, puis **revalidation post-signature** : la transaction
+   sortante est revérifiée contre le même contrat et comparée (programme,
+   comptes, données, métadonnées) à la version validée/simulée ; la signature
+   du payeur est exigée. Toute modification entre validation et envoi est refusée.
+5. **Envoi** puis historique `submitted` dès la signature de transaction connue.
+6. **Confirmation** par polling : succès → `confirmed` (avec slot) ; rejet
+   on-chain explicite → `failed` immédiat ; timeout/RPC → `unknown` immédiat.
+   Au chargement suivant, la réconciliation re-tranche les `submitted`/`unknown`
+   (statuts monotones, jamais de régression). `confirmed` signifie « signature
+   confirmée on-chain », pas « pool identifié » : l'identification CPMM est
+   l'étape séparée **7. Vérification manuelle** (`/api/pools/verify` → `verifiedAt`),
+   qui identifie l'instruction (programme, discriminant, 32 octets, 20 comptes,
+   mints) sans analyser tous les effets historiques de la transaction.
+
+Limites assumées (audit transversal) :
+- **Preuves en trois niveaux, à ne pas confondre** : (a) CI hors ligne déterministe ;
+  (b) RPC simulé (les tests stubbent `Connection.getParsedTransaction`) — teste le
+  traitement des réponses, ni le transport réel vers un fournisseur, ni toutes les
+  versions de transactions ; (c) **envoi on-chain réel : non effectué** — les scripts
+  réseau sont des diagnostics manuels de construction/lecture, hors CI. Toute
+  validation en conditions réseau reste une étape manuelle Devnet par l'utilisateur.
+- **Dépendance au format SDK** : longueur de données (32 o), positions de comptes et
+  permissions correspondent au SDK épinglé. Toute mise à jour Raydium/web3.js exige de
+  re-vérifier les fixtures (dont `tests/fixtures/raydium-pool.json`) avant déploiement.
+- La préparation retourne une transaction CPMM unique (legacy) ; une transaction de
+  setup ATA séparée précède si nécessaire. Si le SDK changeait ce contrat, le
+  validateur (exactement 1 instruction CPMM par transaction) refuserait plutôt que
+  d'accepter silencieusement.
+
 ## Dépendances
 
 Audit npm au 2026-12-15 : **19 vulnérabilités transitives (0 critique, 10 élevées, 9 modérées)**,

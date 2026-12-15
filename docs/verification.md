@@ -51,7 +51,7 @@ au cas où.
 | M6 | `Math.floor(0.29 * 1e9)` perdait 1 lamport | `Math.round` |
 | M7 | `supply × 10^decimals` non borné (u64) | Validation explicite |
 | M10 | `readLocalData` renvoyait l'objet partagé `EMPTY` | Fabrique `empty()` |
-| M11 | `/api/pools/verify` acceptait n'importe quelle tx du wallet | Exige `meta.err === null` **et** une instruction d'un programme de pool connu |
+| M11 | `/api/pools/verify` acceptait n'importe quelle tx du wallet | Exige `meta.err === null`, wallet signataire, **et** une instruction CPMM `initialize` identifiée (données base58 décodées, exactement 32 o, 20 comptes, mints valides en positions 4/5) — voir `docs/security.md` (identification ciblée, pas analyse historique complète) |
 | M12 | `/api/rpc` sans limite de taille | 64 Ko, vérifié avant et après lecture |
 | M13 | Wallet re-résolu une seule fois ; changement de compte non détecté | `signTransaction` revérifie `publicKey` == `feePayer`. **Déconnexion corrigée** : un drapeau de suppression ignore les événements fantômes du provider qui conservent `publicKey` après `disconnect()` ; seul un `connect` le lève (`npm run test:wallet`). |
 | M15 | Type MIME client non vérifié | Détection des magic bytes PNG/JPEG/WebP |
@@ -132,8 +132,11 @@ au cas où.
    unpin des pins de test (200).
 3. **API Pump.fun** bloquée par Cloudflare depuis cet environnement → DexScreener par défaut.
 4. **Pinata obligatoire** pour un token aux métadonnées publiques (sinon 503 assumé).
-5. **M1 (résiduel)** : le client vérifie désormais payeur + programmes de la transaction de pool,
-   mais un récapitulatif détaillé des instructions reste perfectible.
+5. **M1 (résiduel)** : le client valide la transaction de pool contre un contrat strict
+   (PDA, rôles, permissions, montants, métadonnées) avant **et après** signature wallet,
+   avec simulation. Restent assumés : les champs internes CPMM hors montants/openTime ne
+   sont pas décodés champ par champ, et l'identification on-chain (`pools/verify`) ne
+   remplace pas une analyse complète des effets de la transaction historique.
 6. **Test navigateur réel** non exécuté (navigateur non connecté à la session) : le comportement
    client a été validé en headless sur les deux points bloquants.
 

@@ -4,7 +4,7 @@
 
 | Commande | Nature | Réseau ? |
 |---|---|---|
-| `npm test` | 37 tests (unitaires `node:test` + intégration routes) : validation, octets UTF-8, u64, persistance, isolation wallet, session wallet, confirmation 429, intégrité des transactions (discriminant, positions, autorités, métadonnées obligatoires dont compte base du seed, seed, fixture SDK réelle, décodage Base58 exact de pools/verify et parcours POST complet avec RPC simulé), bornes RPC/upload/pools | Non |
+| `npm test` | 38 tests (unitaires `node:test` + intégration routes) : validation, octets UTF-8, u64, persistance, isolation wallet, session wallet, confirmation 429 + classification failed/unknown, intégrité des transactions (discriminant, positions, autorités, métadonnées obligatoires dont compte base du seed, seed, fixture SDK réelle, décodage Base58 exact de pools/verify et parcours POST complet avec RPC simulé), bornes RPC/upload/pools | Non |
 | `npm run test:backtest` | Backtest déterministe du constructeur SPL (9 instructions, ordre, aucun frais) | Non (fetch banni) |
 | `npm run test:client` | URL RPC absolue + confirmation par polling | Non |
 | `npm run test:wallet` | Déconnexion / événements fantômes / changement de compte | Non |
@@ -16,6 +16,19 @@
 
 Les scripts réseau sont des **diagnostics manuels** : ils ne font pas partie de la CI.
 `npm test` et `npm run test:backtest` sont déterministes et hors ligne.
+
+## Niveaux de preuve (à ne pas confondre)
+
+1. **CI verte** : contrôles automatisés hors ligne (typecheck, tests déterministes,
+   backtest sans réseau, build).
+2. **RPC simulé** : le test de `POST /api/pools/verify` stubbe
+   `Connection.getParsedTransaction` — il prouve le traitement des réponses
+   (succès, échec on-chain, non-signataire, malformé), pas le transport réel ni
+   toutes les versions de transactions.
+3. **Réseau réel** : les scripts `diag:*`/`test:raydium-pool`/`test:pump-build`/
+   `test:devnet` construisent et lisent on-chain, sans envoyer. **Aucun envoi
+   on-chain réel n'a été effectué** ; un test d'envoi Devnet reste une étape
+   manuelle séparée (voir `docs/security.md`, limites assumées).
 
 ## CI
 
