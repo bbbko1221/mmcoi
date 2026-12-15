@@ -327,6 +327,40 @@ function cpmmMetas() {
   }));
 }
 
+const META_CREATE = [
+  { isSigner: true, isWritable: true },
+  { isSigner: true, isWritable: true },
+];
+const META_SEED = [
+  { isSigner: true, isWritable: true },
+  { isSigner: false, isWritable: true },
+];
+const META_INIT = [
+  { isSigner: false, isWritable: true },
+  { isSigner: false, isWritable: false },
+  { isSigner: true, isWritable: true },
+];
+const META_CLOSE = [
+  { isSigner: false, isWritable: true },
+  { isSigner: true, isWritable: true },
+  { isSigner: true, isWritable: true },
+];
+const META_TRANSFER = [
+  { isSigner: false, isWritable: true },
+  { isSigner: false, isWritable: true },
+  { isSigner: true, isWritable: true },
+];
+const META_CHECKED = [
+  { isSigner: false, isWritable: true },
+  { isSigner: false, isWritable: false },
+  { isSigner: false, isWritable: true },
+  { isSigner: true, isWritable: true },
+];
+const META_SYSTEM_TRANSFER = [
+  { isSigner: true, isWritable: true },
+  { isSigner: false, isWritable: true },
+];
+
 function poolTx(dest: string, amount: bigint) {
   return {
     feePayer: WALLET_A,
@@ -341,6 +375,11 @@ function poolTx(dest: string, amount: bigint) {
         programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
         keys: [ATA_A, dest, WALLET_A],
         data: new Uint8Array([3, ...u64Bytes(amount)]),
+        metas: [
+          { isSigner: false, isWritable: true },
+          { isSigner: false, isWritable: true },
+          { isSigner: true, isWritable: true },
+        ],
       },
     ],
   };
@@ -386,6 +425,7 @@ test("intégrité : transfert SOL excessif refusé (format System officiel u32)"
   tx.instructions.push({
     programId: "11111111111111111111111111111111",
     keys: [WALLET_A, VAULT],
+    metas: META_SYSTEM_TRANSFER,
     // Discriminant u32 (2), lamports u64 @4.
     data: new Uint8Array([2, 0, 0, 0, ...u64Bytes(10_000_000_000n)]),
   });
@@ -442,6 +482,7 @@ test("TransferChecked officiel [source, mint, destination, autorité] validé", 
       {
         programId: TOKEN_PROGRAM,
         keys: [ATA_A, MINT_A, VAULT, WALLET_A],
+        metas: META_CHECKED,
         // disc 12, montant u64 @1, décimales @9
         data: new Uint8Array([12, ...u64Bytes(1_000_000n), 9]),
       },
@@ -476,7 +517,7 @@ test("CreateAccount officiel : lamports@4, space@12, owner@20..52", () => {
     ...base,
     instructions: [
       ...base.instructions,
-      { programId: "11111111111111111111111111111111", keys: [WALLET_A, CREATED], data },
+      { programId: "11111111111111111111111111111111", keys: [WALLET_A, CREATED], metas: META_CREATE, data },
     ],
   });
 
@@ -533,11 +574,13 @@ test("source créée dans la tx : le montant suit le mint vérifié, pas un déf
       {
         programId: "11111111111111111111111111111111",
         keys: [WALLET_A, CREATED],
+        metas: META_CREATE,
         data: createAccountData(2_039_280n, 165n, TOKEN_PROGRAM),
       },
       {
         programId: TOKEN_PROGRAM,
         keys: [CREATED, MINT_A, WALLET_A],
+        metas: META_INIT,
         data: new Uint8Array([1]),
       },
     ],
@@ -550,6 +593,7 @@ test("source créée dans la tx : le montant suit le mint vérifié, pas un déf
       {
         programId: TOKEN_PROGRAM,
         keys: [CREATED, MINT_A, VAULT, WALLET_A],
+        metas: META_CHECKED,
         data: new Uint8Array([12, ...u64Bytes(amount), 9]),
       },
     ],
@@ -567,6 +611,7 @@ test("source créée dans la tx : le montant suit le mint vérifié, pas un déf
       {
         programId: TOKEN_PROGRAM,
         keys: [CREATED, VAULT, WALLET_A],
+        metas: META_TRANSFER,
         data: new Uint8Array([3, ...u64Bytes(amount)]),
       },
     ],
@@ -591,6 +636,7 @@ test("source créée dans la tx : le montant suit le mint vérifié, pas un déf
             {
               programId: TOKEN_PROGRAM,
               keys: [CREATED, VAULT, WALLET_A],
+              metas: META_TRANSFER,
               data: new Uint8Array([3, ...u64Bytes(1_000_000n)]),
             },
           ],
@@ -632,11 +678,13 @@ test("transaction SDK réelle (WSOL temporaire) : CreateAccountWithSeed accepté
       {
         programId: "11111111111111111111111111111111",
         keys: [WALLET_A, TEMP],
+        metas: META_SEED,
         data: seedAccountData(102_039_280n, 165n, TOKEN_PROGRAM),
       },
       {
         programId: TOKEN_PROGRAM,
         keys: [TEMP, "So11111111111111111111111111111111111111112", WALLET_A, "SysvarRent111111111111111111111111111111111"],
+        metas: [...META_INIT, { isSigner: false, isWritable: false }],
         data: new Uint8Array([1]),
       },
       {
@@ -648,6 +696,7 @@ test("transaction SDK réelle (WSOL temporaire) : CreateAccountWithSeed accepté
       {
         programId: TOKEN_PROGRAM,
         keys: [TEMP, WALLET_A, WALLET_A],
+        metas: META_CLOSE,
         data: new Uint8Array([9]),
       },
     ],
@@ -671,7 +720,7 @@ test("bornes cumulatives et ComputeBudget", () => {
     programId: "ComputeBudget111111111111111111111111111111",
     keys: [],
     data: new Uint8Array([3, ...u64Bytes(99_000_000n)]),
-  });
+  } as never);
   assert.throws(() => assertPreparedTransaction(tx, WALLET_A, expectedPool), /prix d'unité/);
 });
 
@@ -696,6 +745,7 @@ test("autorités vérifiées : Transfer, TransferChecked, InitializeAccount", ()
   badChecked.instructions[1] = {
     programId: TOKEN_PROGRAM,
     keys: [ATA_A, MINT_A, VAULT, ATTACKER],
+    metas: META_CHECKED,
     data: new Uint8Array([12, ...u64Bytes(1_000_000n), 9]),
   };
   assert.throws(() => assertPreparedTransaction(badChecked, WALLET_A, expectedPool), /autorité du transfert vérifié/);
@@ -705,11 +755,13 @@ test("autorités vérifiées : Transfer, TransferChecked, InitializeAccount", ()
     {
       programId: "11111111111111111111111111111111",
       keys: [WALLET_A, CREATED],
+      metas: META_CREATE,
       data: createAccountData(2_039_280n, 165n, TOKEN_PROGRAM),
     } as never,
     {
       programId: TOKEN_PROGRAM,
       keys: [CREATED, MINT_A, ATTACKER],
+      metas: META_INIT,
       data: new Uint8Array([1]),
     } as never,
   );
@@ -736,6 +788,7 @@ test("seed : base et adresse dérivée vérifiées", () => {
       {
         programId: "11111111111111111111111111111111",
         keys,
+        metas: keys.map((_, i) => (i === 0 ? META_SEED[0] : META_SEED[1])),
         data: seedAccountData(102_039_280n, 165n, TOKEN_PROGRAM),
       },
     ],

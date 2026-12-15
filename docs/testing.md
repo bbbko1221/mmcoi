@@ -4,7 +4,7 @@
 
 | Commande | Nature | Réseau ? |
 |---|---|---|
-| `npm test` | 34 tests (unitaires `node:test` + intégration routes) : validation, octets UTF-8, u64, persistance, isolation wallet, session wallet, confirmation 429, intégrité des transactions (discriminant, positions, autorités, métadonnées, seed, fixture SDK réelle), bornes RPC/upload/pools | Non |
+| `npm test` | 35 tests (unitaires `node:test` + intégration routes) : validation, octets UTF-8, u64, persistance, isolation wallet, session wallet, confirmation 429, intégrité des transactions (discriminant, positions, autorités, métadonnées obligatoires, seed, fixture SDK réelle, décodage Base58 de pools/verify), bornes RPC/upload/pools | Non |
 | `npm run test:backtest` | Backtest déterministe du constructeur SPL (9 instructions, ordre, aucun frais) | Non (fetch banni) |
 | `npm run test:client` | URL RPC absolue + confirmation par polling | Non |
 | `npm run test:wallet` | Déconnexion / événements fantômes / changement de compte | Non |

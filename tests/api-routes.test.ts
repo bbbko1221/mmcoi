@@ -4,6 +4,8 @@ import { test } from "node:test";
 import { POST as rpcPost } from "../src/app/api/rpc/route";
 import { POST as preparePost } from "../src/app/api/pools/raydium/prepare/route";
 import { POST as verifyPost } from "../src/app/api/pools/verify/route";
+import { findCreatePoolInstruction } from "../src/lib/poolVerify";
+import { base58Encode } from "../src/lib/liquidityTx";
 import { GET as trendingGet } from "../src/app/api/trending/route";
 import { POST as uploadPost } from "../src/app/api/upload/route";
 
@@ -70,6 +72,36 @@ test("trending : catégorie invalide refusée sans appel amont", async () => {
   assert.equal(response.status, 400);
   const body = (await response.json()) as { code: string };
   assert.equal(body.code, "validation");
+});
+
+test("verify : identification CPMM depuis des données Base58 (format getParsedTransaction)", () => {
+  const disc = new Uint8Array([175, 175, 109, 31, 13, 152, 155, 237]);
+  const payload = new Uint8Array(32);
+  payload.set(disc, 0);
+  const mint0 = "So11111111111111111111111111111111111111112";
+  const mint1 = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+  const accounts = Array.from({ length: 20 }, (_, i) => ({
+    toBase58: () => (i === 4 ? mint0 : i === 5 ? mint1 : `Acct${i}1111111111111111111111111111111`),
+  }));
+  const programId = { toBase58: () => "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C" };
+
+  // Données encodées base58, comme les retourne getParsedTransaction.
+  const found = findCreatePoolInstruction([
+    { programId, data: base58Encode(payload), accounts },
+  ]);
+  assert.deepEqual(found?.mints, [mint0, mint1]);
+
+  // Comptes incomplets : refus.
+  assert.equal(findCreatePoolInstruction([{ programId, data: base58Encode(payload), accounts: accounts.slice(0, 19) }]), null);
+  // Mint invalide en position 4.
+  const badMint = accounts.map((a, i) => (i === 4 ? { toBase58: () => "pas-une-cle" } : a));
+  assert.equal(findCreatePoolInstruction([{ programId, data: base58Encode(payload), accounts: badMint }]), null);
+  // Base58 malformé.
+  assert.equal(findCreatePoolInstruction([{ programId, data: "!!!not-base58!!!", accounts }]), null);
+  // Mauvais discriminant.
+  const wrongDisc = new Uint8Array(payload);
+  wrongDisc[0] = 1;
+  assert.equal(findCreatePoolInstruction([{ programId, data: base58Encode(wrongDisc), accounts }]), null);
 });
 
 test("upload : corps multipart au-delà du plafond refusé (413)", async () => {

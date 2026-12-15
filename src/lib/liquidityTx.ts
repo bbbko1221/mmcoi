@@ -425,13 +425,16 @@ export function assertPreparedTransaction(
 
   /**
    * Vérifie les permissions signer/writable présentes sur une instruction.
-   * Sans métadonnées, aucun contrôle (sauf CPMM en mode pool, où elles sont exigées plus haut).
+   * Métadonnées obligatoires pour toute instruction contrôlée (System, Token, ATA).
    */
   function checkMetas(
     instruction: PreparedInstructionLike,
     expectations: Array<{ signer?: boolean; writable?: boolean }>,
   ): void {
-    if (!instruction.metas) return;
+    // Métadonnées obligatoires : le hook les extrait toujours de la tx désérialisée.
+    if (!instruction.metas) {
+      throw new Error("Transaction refusée : métadonnées de comptes manquantes.");
+    }
     if (instruction.metas.length !== instruction.keys.length) {
       throw new Error("Transaction refusée : métadonnées de comptes incomplètes.");
     }
