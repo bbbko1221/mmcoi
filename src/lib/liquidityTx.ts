@@ -257,6 +257,23 @@ export function assertPreparedTransaction(
   if (!expected || isSetup) {
     if (cpmm.length > 0) throw new Error("Transaction refusée : instruction de pool inattendue.");
   } else {
+    // Contrat strict du mode pool : toutes les attentes PDA sont obligatoires.
+    const required: Array<[string, string | undefined]> = [
+      ["configId", expected.configId],
+      ["authority", expected.authority],
+      ["poolId", expected.poolId],
+      ["lpMint", expected.lpMint],
+      ["vaultA", expected.vaultA],
+      ["vaultB", expected.vaultB],
+      ["observationId", expected.observationId],
+      ["userLpAccount", expected.userLpAccount],
+      ["poolFeeAccount", expected.poolFeeAccount],
+    ];
+    for (const [field, value] of required) {
+      if (!value) {
+        throw new Error(`Transaction refusée : attentes CPMM incomplètes (${field} manquant).`);
+      }
+    }
     if (cpmm.length !== 1) {
       throw new Error("Transaction refusée : exactement une instruction de création de pool est attendue.");
     }
@@ -293,15 +310,16 @@ export function assertPreparedTransaction(
         throw new Error(`Transaction refusée : rôle « ${label} » incohérent (position ${index}).`);
       }
     }
-    // Métadonnées de signature quand disponibles : le payeur doit être signataire,
-    // les deux mints ne doivent pas l'être.
+    // Métadonnées obligatoires sur l'instruction CPMM (fournies par le hook depuis la tx désérialisée).
     const cpmmMetas = cpmm[0].metas;
-    if (cpmmMetas) {
-      if (!cpmmMetas[0]?.isSigner) {
-        throw new Error("Transaction refusée : payeur du pool non signataire.");
-      }
-      if (cpmmMetas[4]?.isSigner || cpmmMetas[5]?.isSigner) {
-        throw new Error("Transaction refusée : mint du pool marqué signataire.");
+    if (!cpmmMetas || cpmmMetas.length !== cpmmKeys.length) {
+      throw new Error("Transaction refusée : métadonnées des comptes CPMM manquantes ou incomplètes.");
+    }
+    const expectedSigners = [true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false];
+    const expectedWritable = [true, false, false, true, false, false, true, true, true, true, true, true, true, true, false, false, false, false, false, false];
+    for (let i = 0; i < cpmmKeys.length; i += 1) {
+      if (cpmmMetas[i]?.isSigner !== expectedSigners[i] || cpmmMetas[i]?.isWritable !== expectedWritable[i]) {
+        throw new Error(`Transaction refusée : permissions du compte CPMM en position ${i} inattendues.`);
       }
     }
     // Discriminant officiel de l'instruction de création (initialize) du programme CPMM.
@@ -405,6 +423,30 @@ export function assertPreparedTransaction(
     throw new Error("Transaction refusée : mint de la source créée indéterminable.");
   }
 
+  /**
+   * Vérifie les permissions signer/writable présentes sur une instruction.
+   * Sans métadonnées, aucun contrôle (sauf CPMM en mode pool, où elles sont exigées plus haut).
+   */
+  function checkMetas(
+    instruction: PreparedInstructionLike,
+    expectations: Array<{ signer?: boolean; writable?: boolean }>,
+  ): void {
+    if (!instruction.metas) return;
+    if (instruction.metas.length !== instruction.keys.length) {
+      throw new Error("Transaction refusée : métadonnées de comptes incomplètes.");
+    }
+    expectations.forEach((want, index) => {
+      const meta = instruction.metas?.[index];
+      if (!meta) return;
+      if (want.signer !== undefined && meta.isSigner !== want.signer) {
+        throw new Error(`Transaction refusée : permission signataire inattendue (compte ${index}).`);
+      }
+      if (want.writable !== undefined && meta.isWritable !== want.writable) {
+        throw new Error(`Transaction refusée : permission modifiable inattendue (compte ${index}).`);
+      }
+    });
+  }
+
   // Plafond cumulatif de SOL sortant via le System Program (anti-drain multi-instructions).
   let systemOut = 0n;
   const systemCap = isSetup ? 10_000_000n : expected ? expected.amountB + 100_000_000n : 10_000_000n;
@@ -419,6 +461,9 @@ export function assertPreparedTransaction(
 
   for (const instruction of transaction.instructions) {
     if (instruction.programId === COMPUTE_BUDGET_PROGRAM_ID) {
+      if (instruction.keys.length !== 0) {
+        throw new Error("Transaction refusée : instruction ComputeBudget avec des comptes inattendus.");
+      }
       const disc = instruction.data[0];
       if (disc === 2) {
         // SetComputeUnitLimit : unités u32 @1 (données exactement 5 octets).
@@ -447,11 +492,12 @@ export function assertPreparedTransaction(
       if (disc === 3) {
         // Transfer : [source, destination, autorité], montant u64 @1 (données exactement 9 octets).
         if (instruction.data.length !== 9) throw new Error("Transaction refusée : longueur de données Transfer inattendue.");
-        if (instruction.keys.length < 3) throw new Error("Transaction refusée : Transfer incomplet.");
+        if (instruction.keys.length !== 3) throw new Error("Transaction refusée : Transfer incomplet.");
         const [source, dest] = instruction.keys;
         if (instruction.keys[2] !== wallet) {
           throw new Error("Transaction refusée : autorité du transfert différente du wallet.");
         }
+        checkMetas(instruction, [{ writable: true }, { writable: true }, { signer: true }]);
         if (!isKnownSource(source) || !isVaultDest(dest)) {
           throw new Error("Transaction refusée : transfert token vers une destination inattendue.");
         }
@@ -472,11 +518,17 @@ export function assertPreparedTransaction(
       } else if (disc === 12) {
         // TransferChecked : [source, mint, destination, autorité], montant u64 @1, décimales @9 (exactement 10 octets).
         if (instruction.data.length !== 10) throw new Error("Transaction refusée : longueur de données TransferChecked inattendue.");
-        if (instruction.keys.length < 4) throw new Error("Transaction refusée : TransferChecked incomplet.");
+        if (instruction.keys.length !== 4) throw new Error("Transaction refusée : TransferChecked incomplet.");
         const [source, mint, dest] = instruction.keys;
         if (instruction.keys[3] !== wallet) {
           throw new Error("Transaction refusée : autorité du transfert vérifié différente du wallet.");
         }
+        checkMetas(instruction, [
+          { writable: true },
+          { writable: false },
+          { writable: true },
+          { signer: true },
+        ]);
         if (!isKnownSource(source) || !isVaultDest(dest)) {
           throw new Error("Transaction refusée : transfert token vers une destination inattendue.");
         }
@@ -506,9 +558,23 @@ export function assertPreparedTransaction(
         }
         transferSums.set(mint, (transferSums.get(mint) ?? 0n) + amount);
       } else if (disc === 1 || disc === 9) {
-        // InitializeAccount / CloseAccount : données exactement 1 octet.
+        // InitializeAccount (3-4 comptes, rent optionnel) / CloseAccount (exactement 3 comptes).
         if (instruction.data.length !== 1) {
           throw new Error("Transaction refusée : longueur de données Token inattendue.");
+        }
+        if (disc === 1) {
+          if (instruction.keys.length < 3 || instruction.keys.length > 4) {
+            throw new Error("Transaction refusée : InitializeAccount incomplet.");
+          }
+          if (instruction.keys.length === 4 && instruction.keys[3] !== "SysvarRent111111111111111111111111111111111") {
+            throw new Error("Transaction refusée : compte Rent inattendu dans InitializeAccount.");
+          }
+          checkMetas(instruction, [{ writable: true }, {}, { signer: true }]);
+        } else {
+          if (instruction.keys.length !== 3) {
+            throw new Error("Transaction refusée : CloseAccount incomplet.");
+          }
+          checkMetas(instruction, [{ writable: true }, { writable: true }, { signer: true }]);
         }
         // InitializeAccount / CloseAccount : uniquement sur un compte créé dans la tx ;
         // CloseAccount doit reverser au wallet, InitializeAccount doit avoir le wallet comme autorité.
@@ -539,6 +605,18 @@ export function assertPreparedTransaction(
         SYSTEM_PROGRAM_ID,
       ]);
       if (disc === 0 || disc === 3) {
+        if (disc === 0 && instruction.keys.length !== 2) {
+          throw new Error("Transaction refusée : CreateAccount avec un nombre de comptes inattendu.");
+        }
+        if (disc === 3 && (instruction.keys.length < 2 || instruction.keys.length > 3)) {
+          throw new Error("Transaction refusée : CreateAccountWithSeed avec un nombre de comptes inattendu.");
+        }
+        checkMetas(
+          instruction,
+          disc === 0
+            ? [{ signer: true, writable: true }, { signer: true, writable: true }]
+            : [{ signer: true, writable: true }, { writable: true }],
+        );
         // CreateAccount (0) : lamports u64 @4, space u64 @12, owner @20..52.
         // CreateAccountWithSeed (3) : disc u32, base 32 @4, longueur du seed u64 @36,
         // seed, lamports/space/owner ensuite (offsets dynamiques).
@@ -603,7 +681,9 @@ export function assertPreparedTransaction(
         }
         addSystemOut(lamports);
       } else if (disc === 2) {
-        // Transfer : lamports u64 @4 (données exactement 12 octets).
+        // Transfer : lamports u64 @4 (données exactement 12 octets, 2 comptes).
+        if (instruction.keys.length !== 2) throw new Error("Transaction refusée : transfert System incomplet.");
+        checkMetas(instruction, [{ signer: true, writable: true }, { writable: true }]);
         if (instruction.data.length !== 12) throw new Error("Transaction refusée : longueur de données Transfer System inattendue.");
         if (!expected || isSetup) throw new Error("Transaction refusée : transfert SOL inattendu en préparation.");
         const dest = instruction.keys[1];
@@ -622,6 +702,15 @@ export function assertPreparedTransaction(
     }
 
     if (instruction.programId === ASSOCIATED_TOKEN_PROGRAM_ID) {
+      // Comptes ATA : [payeur, ata, propriétaire, mint, programme System, programme Token] — exactement 6.
+      if (instruction.keys.length !== 6) {
+        throw new Error("Transaction refusée : instruction ATA incomplète.");
+      }
+      checkMetas(instruction, [
+        { signer: true, writable: true },
+        { writable: true },
+        { signer: false },
+      ]);
       // Comptes ATA : [payeur, ata, propriétaire, mint, programme System, programme Token, ...]
       if (instruction.data.length !== 0) {
         throw new Error("Transaction refusée : données ATA inattendues.");

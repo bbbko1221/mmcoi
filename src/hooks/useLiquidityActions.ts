@@ -152,7 +152,10 @@ export function useLiquidityActions(
             : input.poolFeeLamports;
         setPoolFeeLamports(actualFee);
 
-        // Comptes CPMM attendus (PDA) calculés localement à partir de la config réellement utilisée.
+        // Comptes CPMM attendus (PDA) calculés localement : la config est obligatoire pour valider.
+        if (!payload.feeConfigId) {
+          throw new Error("Configuration CPMM introuvable dans la préparation : validation impossible.");
+        }
         const programPub = new PublicKey(CPMM_PROGRAM);
         const sortedMints = [mintPub, new PublicKey(WSOL)].sort((a, b) => {
           const ba = a.toBuffer();
@@ -163,40 +166,35 @@ export function useLiquidityActions(
           }
           return 0;
         });
-        const configPub = payload.feeConfigId ? new PublicKey(String(payload.feeConfigId)) : null;
+        const configPub = new PublicKey(String(payload.feeConfigId));
         const findPda = (seeds: (Uint8Array | string)[]) =>
           PublicKey.findProgramAddressSync(
             seeds.map((seed) => (typeof seed === "string" ? Buffer.from(seed, "utf8") : Buffer.from(seed))),
             programPub,
           )[0];
         const authority = findPda(["vault_and_lp_mint_auth_seed"]);
-        const poolId =
-          configPub != null
-            ? findPda([
-                Buffer.from("pool", "utf8"),
-                configPub.toBuffer(),
-                sortedMints[0].toBuffer(),
-                sortedMints[1].toBuffer(),
-              ])
-            : null;
-        const lpMint = poolId ? findPda([Buffer.from("pool_lp_mint", "utf8"), poolId.toBuffer()]) : null;
+        const poolId = findPda([
+          Buffer.from("pool", "utf8"),
+          configPub.toBuffer(),
+          sortedMints[0].toBuffer(),
+          sortedMints[1].toBuffer(),
+        ]);
+        const lpMint = findPda([Buffer.from("pool_lp_mint", "utf8"), poolId.toBuffer()]);
         const vaultOf = (mint: InstanceType<typeof PublicKey>) =>
-          poolId ? findPda([Buffer.from("pool_vault", "utf8"), poolId.toBuffer(), mint.toBuffer()]) : null;
-        const observationId = poolId ? findPda([Buffer.from("observation", "utf8"), poolId.toBuffer()]) : null;
+          findPda([Buffer.from("pool_vault", "utf8"), poolId.toBuffer(), mint.toBuffer()]);
+        const observationId = findPda([Buffer.from("observation", "utf8"), poolId.toBuffer()]);
 
         const expectedPool: ExpectedPool = {
           ...baseExpected,
           kind: "pool",
-          ...(configPub ? { configId: configPub.toBase58() } : {}),
-          ...(authority ? { authority: authority.toBase58() } : {}),
-          ...(poolId ? { poolId: poolId.toBase58() } : {}),
-          ...(lpMint ? { lpMint: lpMint.toBase58() } : {}),
-          ...(vaultOf(sortedMints[0]) ? { vaultA: vaultOf(sortedMints[0])!.toBase58() } : {}),
-          ...(vaultOf(sortedMints[1]) ? { vaultB: vaultOf(sortedMints[1])!.toBase58() } : {}),
-          ...(observationId ? { observationId: observationId.toBase58() } : {}),
-          ...(lpMint
-            ? { userLpAccount: getAssociatedTokenAddressSync(lpMint, walletPub).toBase58() }
-            : {}),
+          configId: configPub.toBase58(),
+          authority: authority.toBase58(),
+          poolId: poolId.toBase58(),
+          lpMint: lpMint.toBase58(),
+          vaultA: vaultOf(sortedMints[0]).toBase58(),
+          vaultB: vaultOf(sortedMints[1]).toBase58(),
+          observationId: observationId.toBase58(),
+          userLpAccount: getAssociatedTokenAddressSync(lpMint, walletPub).toBase58(),
           poolFeeAccount: POOL_FEE_ACCOUNT,
         };
 

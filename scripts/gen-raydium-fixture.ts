@@ -33,6 +33,17 @@ async function main() {
   if (!tx.feePayer) tx.feePayer = owner;
   tx.recentBlockhash = (await connection.getLatestBlockhash("confirmed")).blockhash;
 
+  const programPub = new PublicKey(sdk.CREATE_CPMM_POOL_PROGRAM);
+  const sortedMints = [new PublicKey(mintA), new PublicKey(WSOL)].sort((a, b) => Buffer.compare(Buffer.from(a.toBuffer()), Buffer.from(b.toBuffer())));
+  const configPub = new PublicKey(configs[0].id);
+  const findPda = (seeds: (Uint8Array | string)[]) =>
+    PublicKey.findProgramAddressSync(seeds.map((s) => (typeof s === "string" ? Buffer.from(s, "utf8") : Buffer.from(s))), programPub)[0];
+  const authority = findPda(["vault_and_lp_mint_auth_seed"]);
+  const poolId = findPda([Buffer.from("pool", "utf8"), configPub.toBuffer(), sortedMints[0].toBuffer(), sortedMints[1].toBuffer()]);
+  const lpMint = findPda([Buffer.from("pool_lp_mint", "utf8"), poolId.toBuffer()]);
+  const vaultOf = (mint: PublicKey) => findPda([Buffer.from("pool_vault", "utf8"), poolId.toBuffer(), mint.toBuffer()]);
+  const observationId = findPda([Buffer.from("observation", "utf8"), poolId.toBuffer()]);
+
   const fixture = {
     description: "Transaction Raydium CPMM réelle produite par @raydium-io/raydium-sdk-v2 (non signée, non envoyée).",
     txBase64: Buffer.from(tx.serialize({ requireAllSignatures: false, verifySignatures: false })).toString("base64"),
@@ -43,6 +54,15 @@ async function main() {
     amountB: "10000000",
     ataA: getAssociatedTokenAddressSync(new PublicKey(mintA), owner).toBase58(),
     ataB: getAssociatedTokenAddressSync(new PublicKey(WSOL), owner).toBase58(),
+    configId: configPub.toBase58(),
+    authority: authority.toBase58(),
+    poolId: poolId.toBase58(),
+    lpMint: lpMint.toBase58(),
+    vaultA: vaultOf(sortedMints[0]).toBase58(),
+    vaultB: vaultOf(sortedMints[1]).toBase58(),
+    observationId: observationId.toBase58(),
+    userLpAccount: getAssociatedTokenAddressSync(lpMint, owner).toBase58(),
+    poolFeeAccount: sdk.CREATE_CPMM_POOL_FEE_ACC.toBase58(),
   };
   writeFileSync("tests/fixtures/raydium-pool.json", JSON.stringify(fixture, null, 2) + "\n", "utf8");
   console.log(`fixture écrite: ${tx.instructions.length} instructions, ataA=${fixture.ataA}`);

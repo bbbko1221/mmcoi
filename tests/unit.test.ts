@@ -320,6 +320,13 @@ function cpmmKeys(): string[] {
   ];
 }
 
+function cpmmMetas() {
+  return Array.from({ length: 20 }, (_, i) => ({
+    isSigner: i === 0,
+    isWritable: [0, 3, 6, 7, 8, 9, 10, 11, 12, 13].includes(i),
+  }));
+}
+
 function poolTx(dest: string, amount: bigint) {
   return {
     feePayer: WALLET_A,
@@ -328,6 +335,7 @@ function poolTx(dest: string, amount: bigint) {
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
         keys: cpmmKeys(),
         data: cpmmData(),
+        metas: cpmmMetas(),
       },
       {
         programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
@@ -429,6 +437,7 @@ test("TransferChecked officiel [source, mint, destination, autorité] validé", 
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
         keys: cpmmKeys(),
         data: cpmmData(),
+        metas: cpmmMetas(),
       },
       {
         programId: TOKEN_PROGRAM,
@@ -519,6 +528,7 @@ test("source créée dans la tx : le montant suit le mint vérifié, pas un déf
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
         keys: cpmmKeys(),
         data: cpmmData(),
+        metas: cpmmMetas(),
       },
       {
         programId: "11111111111111111111111111111111",
@@ -633,6 +643,7 @@ test("transaction SDK réelle (WSOL temporaire) : CreateAccountWithSeed accepté
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
         keys: cpmmKeysWithTemp,
         data: cpmmData(),
+        metas: cpmmMetas(),
       },
       {
         programId: TOKEN_PROGRAM,
@@ -695,12 +706,12 @@ test("autorités vérifiées : Transfer, TransferChecked, InitializeAccount", ()
       programId: "11111111111111111111111111111111",
       keys: [WALLET_A, CREATED],
       data: createAccountData(2_039_280n, 165n, TOKEN_PROGRAM),
-    },
+    } as never,
     {
       programId: TOKEN_PROGRAM,
       keys: [CREATED, MINT_A, ATTACKER],
       data: new Uint8Array([1]),
-    },
+    } as never,
   );
   assert.throws(() => assertPreparedTransaction(badInit, WALLET_A, expectedPool), /autorité du compte créé/);
 });
@@ -720,6 +731,7 @@ test("seed : base et adresse dérivée vérifiées", () => {
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
         keys: cpmmKeys(),
         data: cpmmData(),
+        metas: cpmmMetas(),
       },
       {
         programId: "11111111111111111111111111111111",
@@ -754,6 +766,15 @@ test("fixture SDK réelle Raydium : transaction figée acceptée, falsification 
     amountB: string;
     ataA: string;
     ataB: string;
+    configId: string;
+    authority: string;
+    poolId: string;
+    lpMint: string;
+    vaultA: string;
+    vaultB: string;
+    observationId: string;
+    userLpAccount: string;
+    poolFeeAccount: string;
   };
   const tx = Transaction.from(Buffer.from(fixture.txBase64, "base64"));
   const like = {
@@ -762,6 +783,7 @@ test("fixture SDK réelle Raydium : transaction figée acceptée, falsification 
       programId: i.programId.toBase58(),
       keys: i.keys.map((k) => k.pubkey.toBase58()),
       data: new Uint8Array(i.data),
+      metas: i.keys.map((k) => ({ isSigner: k.isSigner, isWritable: k.isWritable })),
     })),
   };
   const expected = {
@@ -771,6 +793,15 @@ test("fixture SDK réelle Raydium : transaction figée acceptée, falsification 
     amountB: BigInt(fixture.amountB),
     ataA: fixture.ataA,
     ataB: fixture.ataB,
+    configId: fixture.configId,
+    authority: fixture.authority,
+    poolId: fixture.poolId,
+    lpMint: fixture.lpMint,
+    vaultA: fixture.vaultA,
+    vaultB: fixture.vaultB,
+    observationId: fixture.observationId,
+    userLpAccount: fixture.userLpAccount,
+    poolFeeAccount: fixture.poolFeeAccount,
   };
   assert.doesNotThrow(() => assertPreparedTransaction(like, fixture.owner, expected));
 
@@ -795,6 +826,43 @@ test("comptes utilisateur CPMM obligatoires : positions 7 et 8 refusées si abse
   const wrongVault = poolTx(VAULT, 1_000_000n);
   wrongVault.instructions[0].keys[8] = ATTACKER;
   assert.throws(() => assertPreparedTransaction(wrongVault, WALLET_A, expectedPool), /compte utilisateur du pool inattendu/);
+});
+
+test("métadonnées CPMM obligatoires et permissions exactes", () => {
+  const noMetas = poolTx(VAULT, 1_000_000n);
+  delete (noMetas.instructions[0] as { metas?: unknown }).metas;
+  assert.throws(() => assertPreparedTransaction(noMetas, WALLET_A, expectedPool), /métadonnées des comptes CPMM/);
+
+  const mintSigner = poolTx(VAULT, 1_000_000n);
+  mintSigner.instructions[0].metas![4] = { isSigner: true, isWritable: false };
+  assert.throws(() => assertPreparedTransaction(mintSigner, WALLET_A, expectedPool), /permissions du compte CPMM en position 4/);
+
+  const vaultReadonly = poolTx(VAULT, 1_000_000n);
+  vaultReadonly.instructions[0].metas![10] = { isSigner: false, isWritable: false };
+  assert.throws(() => assertPreparedTransaction(vaultReadonly, WALLET_A, expectedPool), /permissions du compte CPMM en position 10/);
+});
+
+test("PDA attendus obligatoires : absence refusée", () => {
+  const incomplete = { ...expectedPool, poolId: undefined } as unknown as typeof expectedPool;
+  assert.throws(() => assertPreparedTransaction(poolTx(VAULT, 1_000_000n), WALLET_A, incomplete), /incomplètes \(poolId manquant\)/);
+});
+
+test("comptes exacts : ATA incomplète et System surnuméraire refusés", () => {
+  const ataTx = poolTx(VAULT, 1_000_000n);
+  ataTx.instructions.push({
+    programId: "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    keys: [WALLET_A, ATA_A, WALLET_A, MINT_A, "11111111111111111111111111111111"],
+    data: new Uint8Array(0),
+  } as never);
+  assert.throws(() => assertPreparedTransaction(ataTx, WALLET_A, expectedPool), /instruction ATA incomplète/);
+
+  const extraKey = poolTx(VAULT, 1_000_000n);
+  extraKey.instructions.unshift({
+    programId: "11111111111111111111111111111111",
+    keys: [WALLET_A, CREATED, ATTACKER],
+    data: createAccountData(2_039_280n, 165n, TOKEN_PROGRAM),
+  } as never);
+  assert.throws(() => assertPreparedTransaction(extraKey, WALLET_A, expectedPool), /nombre de comptes inattendu/);
 });
 
 test("readJsonBounded : borne appliquée avant parsing", async () => {
