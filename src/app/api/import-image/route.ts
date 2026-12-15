@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
 
+import { readBounded } from "@/lib/bounded";
+import { apiError } from "@/lib/errors";
+
 /** Téléchargement d'image avec liste blanche stricte (anti-SSRF) pour « créer depuis un tweet ». */
 export const runtime = "nodejs";
 
@@ -13,16 +16,16 @@ export async function GET(request: Request) {
   try {
     url = new URL(raw);
   } catch {
-    return NextResponse.json({ error: "URL invalide." }, { status: 400 });
+    return apiError("URL invalide.", 400, "validation");
   }
-  if (url.protocol !== "https:") return NextResponse.json({ error: "HTTPS requis." }, { status: 400 });
+  if (url.protocol !== "https:") return apiError("HTTPS requis.", 400, "validation");
 
   const extra = (process.env.IMAGE_FETCH_ALLOWLIST ?? "")
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
   if (![...DEFAULT_HOSTS, ...extra].includes(url.hostname)) {
-    return NextResponse.json({ error: `Hôte non autorisé: ${url.hostname}` }, { status: 400 });
+    return apiError(`Hôte non autorisé: ${url.hostname}`, 400, "validation");
   }
 
   try {
@@ -30,50 +33,32 @@ export async function GET(request: Request) {
       redirect: "error", // une redirection sortirait de l'allowlist
       signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) return NextResponse.json({ error: `HTTP ${response.status}` }, { status: 502 });
+    if (!response.ok) return apiError(`HTTP ${response.status}`, 502, "provider");
 
     const declared = Number(response.headers.get("content-length"));
     if (Number.isFinite(declared) && declared > MAX_BYTES) {
-      return NextResponse.json({ error: "Image trop volumineuse." }, { status: 413 });
+      return apiError("Image trop volumineuse.", 413, "validation");
     }
 
     const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     if (!ALLOWED_TYPES.has(type)) {
-      return NextResponse.json({ error: `Type non autorisé: ${type || "inconnu"}` }, { status: 415 });
+      return apiError(`Type non autorisé: ${type || "inconnu"}`, 415, "validation");
     }
 
-    // Lecture bornée : on n'accumule jamais plus de MAX_BYTES en mémoire.
-    if (!response.body) return NextResponse.json({ error: "Réponse vide." }, { status: 502 });
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_BYTES) {
-        await reader.cancel().catch(() => undefined);
-        return NextResponse.json({ error: "Image trop volumineuse." }, { status: 413 });
-      }
-      chunks.push(value);
-    }
-    const buffer = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      buffer.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
+    const buffer = await readBounded(response.body, MAX_BYTES);
+    if (buffer === null) return apiError("Image trop volumineuse.", 413, "validation");
+    if (buffer.byteLength === 0) return apiError("Réponse vide.", 502, "provider");
 
     return new NextResponse(buffer, {
       headers: {
         "content-type": type,
-        "content-length": String(total),
+        "content-length": String(buffer.byteLength),
         "content-disposition": "inline",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, max-age=300",
       },
     });
   } catch {
-    return NextResponse.json({ error: "Téléchargement impossible." }, { status: 502 });
+    return apiError("Téléchargement impossible.", 502, "network");
   }
 }

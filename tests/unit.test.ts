@@ -8,6 +8,8 @@ import { byteLength, sanitizeHistoryEntry, validateTokenForm } from "../src/lib/
 import { categorizeByWallet } from "../src/lib/walletFilter";
 import { createWalletSession } from "../src/lib/walletSession";
 import { confirmSignature } from "../src/lib/confirmSignature";
+import { assertPreparedTransaction } from "../src/lib/liquidityTx";
+import { readJsonBounded } from "../src/lib/bounded";
 import type { TokenFormValues, TokenOptions } from "../src/lib/types";
 
 const file = new File(["x"], "token.png", { type: "image/png" });
@@ -235,4 +237,92 @@ test("confirmSignature : erreur non-429 propagée immédiatement", async () => {
     /ECONNREFUSED/,
   );
   assert.equal(calls, 1);
+});
+
+function u64Bytes(value: bigint): Uint8Array {
+  const out = new Uint8Array(8);
+  let rest = value;
+  for (let i = 0; i < 8; i++) {
+    out[i] = Number(rest & 0xffn);
+    rest >>= 8n;
+  }
+  return out;
+}
+
+const MINT_A = WALLET_B;
+const ATA_A = "AtaA1111111111111111111111111111111111111";
+const VAULT = "Vault11111111111111111111111111111111111";
+const ATTACKER = "Attacker1111111111111111111111111111111";
+
+function poolTx(dest: string, amount: bigint) {
+  return {
+    feePayer: WALLET_A,
+    instructions: [
+      {
+        programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+        keys: [MINT_A, "So11111111111111111111111111111111111111112", VAULT],
+        data: new Uint8Array([1, 2, 3]),
+      },
+      {
+        programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        keys: [ATA_A, dest, WALLET_A],
+        data: new Uint8Array([3, ...u64Bytes(amount)]),
+      },
+    ],
+  };
+}
+
+const expectedPool = {
+  mintA: MINT_A,
+  mintB: "So11111111111111111111111111111111111111112",
+  amountA: 1_000_000n,
+  amountB: 100_000_000n,
+  ataA: ATA_A,
+};
+
+test("intégrité transaction pool : transfert légitime accepté, détournement refusé", () => {
+  assert.doesNotThrow(() => assertPreparedTransaction(poolTx(VAULT, 1_000_000n), WALLET_A, expectedPool));
+  assert.throws(
+    () => assertPreparedTransaction(poolTx(ATTACKER, 1_000_000n), WALLET_A, expectedPool),
+    /destination inattendue/,
+  );
+  assert.throws(
+    () => assertPreparedTransaction(poolTx(VAULT, 999n), WALLET_A, expectedPool),
+    /montant/,
+  );
+  const wrongPayer = poolTx(VAULT, 1_000_000n);
+  assert.throws(
+    () => assertPreparedTransaction({ ...wrongPayer, feePayer: WALLET_B }, WALLET_A, expectedPool),
+    /payeur/,
+  );
+});
+
+test("intégrité : transfert SOL excessif refusé", () => {
+  const tx = poolTx(VAULT, 1_000_000n);
+  tx.instructions.push({
+    programId: "11111111111111111111111111111111",
+    keys: [WALLET_A, VAULT],
+    data: new Uint8Array([2, ...u64Bytes(10_000_000_000n)]),
+  });
+  assert.throws(() => assertPreparedTransaction(tx, WALLET_A, expectedPool), /excessif/);
+});
+
+test("readJsonBounded : borne appliquée avant parsing", async () => {
+  const tooBig = new Request("http://127.0.0.1/api/test", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ data: "x".repeat(70_000) }),
+  });
+  const result = await readJsonBounded(tooBig, 64 * 1024);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.status, 413);
+
+  const fine = new Request("http://127.0.0.1/api/test", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ hello: "world" }),
+  });
+  const ok = await readJsonBounded<{ hello: string }>(fine);
+  assert.equal(ok.ok, true);
+  if (ok.ok) assert.equal(ok.value.hello, "world");
 });

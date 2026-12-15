@@ -43,7 +43,7 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
         setNotice({ tone: "error", text: "Connectez votre wallet." });
         return;
       }
-      let mintPub: { toBase58(): string };
+      let mintPub: InstanceType<typeof import("@solana/web3.js").PublicKey>;
       try {
         const { PublicKey } = await import("@solana/web3.js");
         mintPub = new PublicKey(input.mintA.trim());
@@ -73,6 +73,7 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
       setBusy(true);
       try {
         const { Connection, PublicKey, Transaction } = await import("@solana/web3.js");
+        const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
         const connection = new Connection(rpcEndpoint(), "confirmed");
         const request = {
           wallet: wallet.address,
@@ -82,13 +83,29 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
           amountB: input.amountB.trim(),
         };
 
-        const send = async (encoded: string): Promise<string> => {
+        const expectedPool = {
+          mintA: mintPub.toBase58(),
+          mintB: WSOL,
+          amountA: BigInt(request.amountA),
+          amountB: BigInt(request.amountB),
+          ataA: getAssociatedTokenAddressSync(mintPub, new PublicKey(wallet.address as string)).toBase58(),
+          ataB: getAssociatedTokenAddressSync(new PublicKey(WSOL), new PublicKey(wallet.address as string)).toBase58(),
+        };
+
+        const send = async (encoded: string, expected?: typeof expectedPool): Promise<string> => {
           const transaction = Transaction.from(Buffer.from(encoded, "base64"));
-          assertPreparedTransaction({
-            feePayer: transaction.feePayer?.toBase58() ?? null,
-            wallet: wallet.address as string,
-            programIds: transaction.instructions.map((i) => i.programId.toBase58()),
-          });
+          assertPreparedTransaction(
+            {
+              feePayer: transaction.feePayer?.toBase58() ?? null,
+              instructions: transaction.instructions.map((i) => ({
+                programId: i.programId.toBase58(),
+                keys: i.keys.map((k) => k.pubkey.toBase58()),
+                data: new Uint8Array(i.data),
+              })),
+            },
+            wallet.address as string,
+            expected,
+          );
           const simulation = await simulateTransaction(connection, transaction);
           if (!simulation.ok) throw new Error(formatSimulation(simulation));
           const signed = await wallet.signTransaction(transaction);
@@ -124,7 +141,7 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
 
         const sent: string[] = [];
         for (const encoded of payload.transactions as string[]) {
-          sent.push(await send(encoded));
+          sent.push(await send(encoded, expectedPool));
         }
 
         const primary = sent[sent.length - 1];

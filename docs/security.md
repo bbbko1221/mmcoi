@@ -28,8 +28,22 @@
 ## Transactions
 
 - Simulation obligatoire avant signature ; refus si échec.
-- Pour les pools : vérification du payeur et des programmes attendus avant signature.
+- Pour les pools (`assertPreparedTransaction`) : payeur == wallet, programmes allowlistés,
+  exactement 1 instruction CPMM contenant les deux mints attendus, transferts SPL uniquement
+  depuis les ATA attendues vers les coffres du pool avec le montant exact attendu, transferts
+  SOL bornés (montant + marge rent), comptes créés à propriétaire attendu. Tout autre
+  discriminant Token/System est refusé. Limite résiduelle : les données internes de
+  l'instruction CPMM ne sont pas décodées champ par champ (la simulation reste appliquée).
 - Clés privées : jamais hors du wallet ; les keypairs de mint sont générées et signent localement.
+
+## Dépendances
+
+Audit npm au 2026-12-15 : **19 vulnérabilités transitives (0 critique, 10 élevées, 9 modérées)**,
+concentrées dans les chaînes SDK (@solana/*, @coral-xyz/anchor, @metaplex-foundation/*,
+@pump-fun/*, @raydium-io/* alpha). Aucun correctif majeur n'est appliqué à l'aveugle :
+les SDK blockchain évoluent vite et Raydium est en version alpha épinglée.
+Revue régulière : `npm audit` avant chaque release ; correctifs uniquement via
+`npm audit fix` non majeur, vérifiés par `npm test` + `test:backtest` + build.
 
 ## CSP
 

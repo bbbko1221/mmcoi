@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 
+import { apiError } from "@/lib/errors";
+
 /** Prix SOL/USD côté serveur (cache 60 s), avec repli DexScreener. */
 export const runtime = "nodejs";
 
@@ -56,7 +58,7 @@ export async function GET() {
   }
 
   if (!price) {
-    return NextResponse.json({ error: "Prix SOL indisponible." }, { status: 502 });
+    return apiError("Prix SOL indisponible.", 502, "provider");
   }
   cached = { price, at: Date.now() };
   return NextResponse.json({ solUsd: price, source }, { headers: { "Cache-Control": "no-store" } });

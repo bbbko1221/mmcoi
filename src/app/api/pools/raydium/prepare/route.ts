@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
 
+import { readJsonBounded } from "@/lib/bounded";
+import { WSOL_MINT } from "@/lib/constants";
+import { apiError } from "@/lib/errors";
+
 export const runtime = "nodejs";
 
-const WSOL = "So11111111111111111111111111111111111111112";
+const WSOL = WSOL_MINT;
 
 export type RaydiumPrepareBody = {
   wallet?: unknown;
@@ -30,25 +34,22 @@ function lamports(value: unknown): bigint | null {
  * Aucune clé privée ne quitte le navigateur.
  */
 export async function POST(request: Request) {
-  let body: RaydiumPrepareBody;
-  try {
-    body = (await request.json()) as RaydiumPrepareBody;
-  } catch {
-    return NextResponse.json({ error: "JSON invalide." }, { status: 400 });
-  }
+  const parsed = await readJsonBounded<RaydiumPrepareBody>(request);
+  if (!parsed.ok) return apiError(parsed.error, parsed.status, "validation");
+  const body = parsed.value;
 
   if (typeof body.wallet !== "string" || typeof body.mintA !== "string") {
-    return NextResponse.json({ error: "wallet et mintA sont requis." }, { status: 400 });
+    return apiError("wallet et mintA sont requis.", 400, "validation");
   }
   const mintB = typeof body.mintB === "string" && body.mintB ? body.mintB : WSOL;
   const amountA = lamports(body.amountA);
   const amountB = lamports(body.amountB);
   if (!amountA || !amountB) {
-    return NextResponse.json({ error: "Montants invalides (entiers positifs attendus)." }, { status: 400 });
+    return apiError("Montants invalides (entiers positifs attendus).", 400, "validation");
   }
 
   const rpc = process.env.SOLANA_RPC_URL;
-  if (!rpc) return NextResponse.json({ error: "SOLANA_RPC_URL non configuré." }, { status: 500 });
+  if (!rpc) return apiError("SOLANA_RPC_URL non configuré.", 500, "config");
 
   let wallet: PublicKey;
   let mintAPub: PublicKey;
@@ -58,10 +59,10 @@ export async function POST(request: Request) {
     mintAPub = new PublicKey(body.mintA);
     mintBPub = new PublicKey(mintB);
   } catch {
-    return NextResponse.json({ error: "Adresse Solana invalide." }, { status: 400 });
+    return apiError("Adresse Solana invalide.", 400, "validation");
   }
   if (mintAPub.equals(mintBPub)) {
-    return NextResponse.json({ error: "Les deux mints doivent être différents." }, { status: 400 });
+    return apiError("Les deux mints doivent être différents.", 400, "validation");
   }
 
   try {
@@ -93,13 +94,11 @@ export async function POST(request: Request) {
     }
     const ataBalance = await connection.getTokenAccountBalance(ata);
     if (!ataBalance.value.amount || BigInt(ataBalance.value.amount) < amountA) {
-      return NextResponse.json(
-        {
-          error:
-            `Le compte token ${ata.toBase58()} existe mais contient ${ataBalance.value.amount} unités ; ` +
-            `${amountA.toString()} sont nécessaires. Envoyez les tokens à cette adresse avant de créer le pool.`,
-        },
-        { status: 400 },
+      return apiError(
+        `Le compte token ${ata.toBase58()} existe mais contient ${ataBalance.value.amount} unités ; ` +
+          `${amountA.toString()} sont nécessaires. Envoyez les tokens à cette adresse avant de créer le pool.`,
+        400,
+        "validation",
       );
     }
 
@@ -111,7 +110,7 @@ export async function POST(request: Request) {
 
     const configs = await raydium.api.getCpmmConfigs();
     if (!configs.length) {
-      return NextResponse.json({ error: "Aucune configuration CPMM disponible." }, { status: 502 });
+      return apiError("Aucune configuration CPMM disponible.", 502, "provider");
     }
     const requested = typeof body.configIndex === "number" ? body.configIndex : 0;
     const feeConfig = configs.find((config) => config.index === requested) ?? configs[0];
@@ -128,7 +127,7 @@ export async function POST(request: Request) {
     const decimalsA = decimalsOf(accounts.value[0]);
     const decimalsB = decimalsOf(accounts.value[1]);
     if (decimalsA === null || decimalsB === null) {
-      return NextResponse.json({ error: "Impossible de lire les décimales des mints." }, { status: 400 });
+      return apiError("Impossible de lire les décimales des mints.", 400, "validation");
     }
 
     const { transaction } = await raydium.cpmm.createPool({
@@ -161,10 +160,8 @@ export async function POST(request: Request) {
       createPoolFee: feeConfig.createPoolFee,
       transactions,
     });
-  } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Préparation du pool impossible." },
-      { status: 502 },
-    );
+  } catch {
+    // Détail SDK conservé côté serveur (logs), jamais reflété au client.
+    return apiError("Préparation du pool impossible.", 502, "provider");
   }
 }

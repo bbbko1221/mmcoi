@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
 
+import { readJsonBounded } from "@/lib/bounded";
+import { apiError } from "@/lib/errors";
+import { WSOL_MINT } from "@/lib/constants";
+
 export const runtime = "nodejs";
 
 const KNOWN_PROGRAMS: Record<string, string> = {
@@ -12,24 +16,37 @@ const KNOWN_PROGRAMS: Record<string, string> = {
 
 /** Vérifie qu'une signature appartient au wallet et identifie le programme de pool. */
 export async function POST(request: Request) {
-  let body: { wallet?: unknown; signature?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "JSON invalide." }, { status: 400 });
+  const parsed = await readJsonBounded<{ wallet?: unknown; signature?: unknown }>(request);
+  if (!parsed.ok) {
+    return NextResponse.json(
+      { verified: false, error: parsed.error, code: "validation" },
+      { status: parsed.status },
+    );
   }
+  const body = parsed.value;
   if (typeof body.wallet !== "string" || typeof body.signature !== "string") {
-    return NextResponse.json({ error: "Paramètres invalides." }, { status: 400 });
+    return NextResponse.json(
+      { verified: false, error: "Paramètres invalides.", code: "validation" },
+      { status: 400 },
+    );
   }
   let wallet: PublicKey;
   try {
     wallet = new PublicKey(body.wallet);
   } catch {
-    return NextResponse.json({ error: "Wallet invalide." }, { status: 400 });
+    return NextResponse.json(
+      { verified: false, error: "Wallet invalide.", code: "validation" },
+      { status: 400 },
+    );
   }
 
   const rpc = process.env.SOLANA_RPC_URL;
-  if (!rpc) return NextResponse.json({ error: "SOLANA_RPC_URL non configuré." }, { status: 500 });
+  if (!rpc) {
+    return NextResponse.json(
+      { verified: false, error: "SOLANA_RPC_URL non configuré.", code: "config" },
+      { status: 500 },
+    );
+  }
 
   try {
     const connection = new Connection(rpc, "confirmed");
@@ -37,14 +54,25 @@ export async function POST(request: Request) {
       commitment: "confirmed",
       maxSupportedTransactionVersion: 0,
     });
-    if (!transaction) return NextResponse.json({ verified: false, error: "Transaction introuvable." }, { status: 404 });
+    if (!transaction) {
+      return NextResponse.json(
+        { verified: false, error: "Transaction introuvable.", code: "provider" },
+        { status: 404 },
+      );
+    }
     if (transaction.meta?.err) {
-      return NextResponse.json({ verified: false, error: "La transaction a échoué on-chain." }, { status: 400 });
+      return NextResponse.json(
+        { verified: false, error: "La transaction a échoué on-chain.", code: "provider" },
+        { status: 400 },
+      );
     }
 
     const signer = transaction.transaction.message.accountKeys[0]?.pubkey;
     if (!signer?.equals(wallet)) {
-      return NextResponse.json({ verified: false, error: "Signature non signée par ce wallet." }, { status: 403 });
+      return NextResponse.json(
+        { verified: false, error: "Signature non signée par ce wallet.", code: "auth" },
+        { status: 403 },
+      );
     }
 
     const { message } = transaction.transaction;
@@ -54,7 +82,11 @@ export async function POST(request: Request) {
 
     if (invited.length === 0) {
       return NextResponse.json(
-        { verified: false, error: "Aucune instruction de pool connue dans cette transaction." },
+        {
+          verified: false,
+          error: "Aucune instruction de pool connue dans cette transaction.",
+          code: "validation",
+        },
         { status: 400 },
       );
     }
@@ -69,8 +101,13 @@ export async function POST(request: Request) {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Vérification impossible.";
     const invalid = /invalid|signature/i.test(message);
+    // Ne jamais refléter le message SDK brut au client.
     return NextResponse.json(
-      { verified: false, error: message },
+      {
+        verified: false,
+        error: invalid ? "Signature invalide." : "Vérification impossible.",
+        code: invalid ? "validation" : "provider",
+      },
       { status: invalid ? 400 : 502 },
     );
   }

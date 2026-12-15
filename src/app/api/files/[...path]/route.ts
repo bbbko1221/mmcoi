@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { NextResponse } from "next/server";
 
+import { apiError } from "@/lib/errors";
 import { resolveStoredPath } from "@/lib/storage";
 
 export const runtime = "nodejs";
@@ -18,7 +19,7 @@ export async function GET(
 ) {
   const { path: segments } = await params;
   const filePath = resolveStoredPath(segments);
-  if (!filePath) return new NextResponse("Introuvable", { status: 404 });
+  if (!filePath) return apiError("Introuvable.", 404, "validation");
 
   try {
     const bytes = await readFile(filePath);
@@ -31,6 +32,6 @@ export async function GET(
       },
     });
   } catch {
-    return new NextResponse("Introuvable", { status: 404 });
+    return apiError("Introuvable.", 404, "validation");
   }
 }

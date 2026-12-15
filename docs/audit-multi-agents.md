@@ -40,7 +40,13 @@ accepte 4 emojis (16 octets) → 200, supply dépassant u64 → 400.
 | P1-4 | Images paresseuses (`loading=lazy`, dimensions) | ✅ Trending + X-Feed |
 | P1-5 | Santé réelle des connecteurs | ✅ `/api/health` sonde DexScreener (latences mesurées : 116 ms, 133 ms) |
 | P1-8 | Créateur on-chain Metaplex | ✅ `creators: [{address: payer, verified: true, share: 100}]` si option activée |
-| Tests | Harnais déterministe + unitaires | ✅ `npm run test:backtest` (9 instructions, ordre, aucun frais) · `npm run test` (7 tests `node:test`, 0 échec) |
+| Tests | Harnais déterministe + unitaires | ✅ `npm run test:backtest` (9 instructions, ordre, aucun frais) · `npm run test` (21 tests, 0 échec) |
+| Consolidation A | Intégrité des transactions préparées (comptes + montants décodés) | ✅ `assertPreparedTransaction` : CPMM unique, mints attendus, transferts SPL bornés aux ATA/coffres avec montants exacts, SOL borné, propriétaires de comptes vérifiés |
+| Consolidation B | Corps JSON bornés partout | ✅ `readJsonBounded` sur pools/prepare + pools/verify (+ RPC/upload déjà bornés) |
+| Consolidation C | Erreurs uniformes `{error, code}` | ✅ toutes les routes API (upload conserve `status/message` + `code` ajouté) |
+| Consolidation D | Multi-instance documentée | ✅ mono-instance assumée dans `docs/data-model.md` (mutex intra-processus) |
+| Consolidation E | Tests cas limites | ✅ corruption/backup, concurrence d'append, réponses API malformées, 429, timeout, intégrité — dans `npm test` (21 tests) |
+| Dépendances | Revue `npm audit` | ⚠️ 19 transitives (0 critique) documentées dans `docs/security.md`, aucun fix majeur aveugle |
 
 ## Restant à faire — priorisé
 

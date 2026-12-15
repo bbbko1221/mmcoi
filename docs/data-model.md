@@ -52,6 +52,14 @@
 Déconnecté → aucune entrée « propre ». Les entrées héritées exigent une attribution manuelle
 (bouton « Attribuer à ce wallet »).
 
+## Concurrence et mono-instance
+
+La file de sérialisation protège les écritures **au sein d'un même processus Node**.
+Elle ne constitue pas un verrou inter-processus : deux instances du serveur partageant le
+même `./data/` peuvent se marcher dessus (dernière écriture gagnante). L'outil est conçu
+mono-instance (un seul `start.bat`) ; ne lancez pas deux serveurs sur les mêmes données.
+SQLite n'est pas retenu à ce stade : le JSON versionné avec sauvegarde `.bak` suffit en mono-instance.
+
 ## `./data/watchlist.json`
 
 `{ "accounts": ["pseudo", ...] }` — max 100, pseudos `[A-Za-z0-9_]{1,15}`, dédupliqués.

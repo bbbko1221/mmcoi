@@ -25,3 +25,25 @@ export async function readBounded(
   }
   return out;
 }
+
+export type JsonReadResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; status: number; error: string };
+
+/** Lit un corps JSON avec plafond réel (streaming), avant tout parsing applicatif. */
+export async function readJsonBounded<T = unknown>(
+  request: Request,
+  maxBytes = 64 * 1024,
+): Promise<JsonReadResult<T>> {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    return { ok: false, status: 413, error: "Corps trop volumineux." };
+  }
+  const bytes = await readBounded(request.body, maxBytes);
+  if (bytes === null) return { ok: false, status: 413, error: "Corps trop volumineux." };
+  try {
+    return { ok: true, value: JSON.parse(new TextDecoder().decode(bytes)) as T };
+  } catch {
+    return { ok: false, status: 400, error: "Corps JSON invalide." };
+  }
+}
