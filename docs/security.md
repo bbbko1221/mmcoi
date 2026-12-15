@@ -30,13 +30,15 @@
 - Simulation obligatoire avant signature ; refus si échec.
 - Pour les pools (`assertPreparedTransaction`, formats officiels) : payeur == wallet ;
   discriminant System **u32** (CreateAccount : lamports u64 @4, space u64 @12, owner @20..52 ;
+  CreateAccountWithSeed : seed à longueur variable puis lamports/space/owner décalés ;
   Transfer : lamports u64 @4) ; SPL Transfer (u8) `[source, destination, autorité]` et
   TransferChecked `[source, mint, destination, autorité]` (mint vérifié contre la source) ;
-  exactement 1 instruction CPMM contenant les deux mints attendus, transferts uniquement
-  depuis les ATA attendues (ou un compte créé dans la tx, dont le mint est lu via
-  InitializeAccount) vers les coffres du pool avec le montant associé au mint vérifié, SOL borné.
-  Limite résiduelle : les données internes de l'instruction CPMM ne sont pas décodées
-  champ par champ (la simulation reste appliquée).
+  exactement 1 instruction CPMM contenant les deux mints attendus **et les montants attendus**
+  dans sa data (triés par mint), transferts uniquement depuis les ATA attendues (ou un compte
+  créé dans la tx, dont le mint est lu via InitializeAccount) vers les coffres du pool avec le
+  montant associé au mint vérifié. Bornes cumulatives SOL et plafonds ComputeBudget appliqués.
+  Limite résiduelle : les autres champs de la data CPMM (hors montants/openTime borné) et le
+  compte destinataire des LP ne sont pas décodés champ par champ (la simulation reste appliquée).
 - Clés privées : jamais hors du wallet ; les keypairs de mint sont générées et signent localement.
 
 ## Dépendances

@@ -76,7 +76,7 @@ export function Portfolio() {
 
       <h3 className="mt-6 text-sm font-semibold">Tokens créés</h3>
       {loading ? <p className="mt-3 text-sm text-muted">Chargement…</p> : null}
-      {!loading && data.createdTokens.length === 0 ? (
+      {!loading && !error && data.createdTokens.length === 0 ? (
         <p className="mt-3 text-sm text-muted">Aucun token enregistré pour ce wallet.</p>
       ) : null}
       <div className="mt-3 grid gap-3">
@@ -160,7 +160,7 @@ export function Portfolio() {
       </div>
 
       <h3 className="mt-7 text-sm font-semibold">Pools créés / vérifiés</h3>
-      {data.createdPools.length === 0 ? (
+      {!error && data.createdPools.length === 0 ? (
         <p className="mt-3 text-sm text-muted">Aucun pool enregistré pour ce wallet.</p>
       ) : (
         <div className="mt-3 grid gap-3">

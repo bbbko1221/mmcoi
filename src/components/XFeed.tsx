@@ -71,6 +71,7 @@ export function XFeed() {
   const [name, setName] = useState("");
   const [symbol, setSymbol] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [watchlist, setWatchlist] = useState<string[]>([]);
   const [newAccount, setNewAccount] = useState("");
@@ -245,10 +246,12 @@ export function XFeed() {
   }, [wsUrl, token, handleEvent]);
 
   async function createFromTweet() {
+    if (busyRef.current) return;
     if (!selected || !wallet.address) {
       setNotice("Connectez votre wallet et sélectionnez un tweet.");
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setNotice(null);
     try {
@@ -307,10 +310,8 @@ export function XFeed() {
       if (!simulation.ok) throw new Error(formatSimulation(simulation));
       const signed = await wallet.signTransaction(built.transaction);
       const signature = await connection.sendRawTransaction(signed.serialize(), { maxRetries: 5 });
-      await confirmSignature(connection, signature);
 
-      setSelected(null);
-      setNotice(`Token créé : ${built.mintAddress}`);
+      let historyError: string | null = null;
       try {
         await userData.appendToken({
           tokenAddress: built.mintAddress,
@@ -320,11 +321,17 @@ export function XFeed() {
           source: "x-feed",
         });
       } catch {
-        setNotice(`Token créé (${built.mintAddress}), historique local non écrit.`);
+        historyError = `Token créé (${built.mintAddress}), historique local non écrit.`;
       }
+
+      await confirmSignature(connection, signature);
+
+      setSelected(null);
+      setNotice(historyError ?? `Token créé : ${built.mintAddress}`);
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : "Échec de la création.");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

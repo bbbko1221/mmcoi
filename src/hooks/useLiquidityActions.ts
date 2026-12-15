@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { Transaction } from "@solana/web3.js";
 
 import { rpcEndpoint } from "@/lib/clientRpc";
@@ -32,12 +32,14 @@ const WSOL = WSOL_MINT;
 /** Orchestration des actions de liquidité : préparation, simulation, signature, confirmation, historique. */
 export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Record<string, unknown>) => Promise<void>) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [signature, setSignature] = useState("");
   const [poolFeeLamports, setPoolFeeLamports] = useState(150_000_000);
 
   const createPool = useCallback(
     async (input: CreatePoolInput) => {
+      if (busyRef.current) return;
       setNotice(null);
       if (!wallet.address) {
         setNotice({ tone: "error", text: "Connectez votre wallet." });
@@ -70,6 +72,7 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
         return;
       }
 
+      busyRef.current = true;
       setBusy(true);
       try {
         const { Connection, PublicKey, Transaction } = await import("@solana/web3.js");
@@ -92,7 +95,11 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
           ataB: getAssociatedTokenAddressSync(new PublicKey(WSOL), new PublicKey(wallet.address as string)).toBase58(),
         };
 
-        const send = async (encoded: string, expected?: typeof expectedPool): Promise<string> => {
+        const send = async (
+          encoded: string,
+          expected?: typeof expectedPool,
+          onSent?: (signature: string) => Promise<void>,
+        ): Promise<string> => {
           const transaction = Transaction.from(Buffer.from(encoded, "base64"));
           assertPreparedTransaction(
             {
@@ -110,6 +117,8 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
           if (!simulation.ok) throw new Error(formatSimulation(simulation));
           const signed = await wallet.signTransaction(transaction);
           const sig = await connection.sendRawTransaction(signed.serialize(), { maxRetries: 5 });
+          // Trace locale dès l'envoi : un timeout de confirmation ne perd plus la preuve.
+          if (onSent) await onSent(sig).catch(() => undefined);
           await confirmSignature(connection, sig);
           return sig;
         };
@@ -141,7 +150,19 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
 
         const sent: string[] = [];
         for (const encoded of payload.transactions as string[]) {
-          sent.push(await send(encoded, expectedPool));
+          sent.push(
+            await send(encoded, expectedPool, async (sig) => {
+              await appendPool({
+                txId: sig,
+                dex: "raydium-cpmm",
+                mintA: mintPub.toBase58(),
+                mintB: WSOL,
+                amountA: input.amountA,
+                amountB: input.amountB,
+                createdAt: new Date().toISOString(),
+              });
+            }),
+          );
         }
 
         const primary = sent[sent.length - 1];
@@ -167,6 +188,7 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
           text: error instanceof Error ? error.message : "Création du pool impossible.",
         });
       } finally {
+        busyRef.current = false;
         setBusy(false);
       }
     },
@@ -174,10 +196,12 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
   );
 
   const verifyAndRecord = useCallback(async () => {
+    if (busyRef.current) return;
     if (!wallet.address || !signature.trim()) {
       setNotice({ tone: "error", text: "Connectez le wallet et saisissez une signature." });
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setNotice(null);
     try {
@@ -209,6 +233,7 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
         text: error instanceof Error ? error.message : "Vérification impossible.",
       });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }, [wallet, signature, appendPool]);

@@ -85,7 +85,7 @@ export async function buildPumpCopyTransaction({
   const transaction = new Transaction();
   transaction.add(...instructions);
   transaction.feePayer = payer;
-  const { blockhash } = await connection.getLatestBlockhash("finalized");
+  const { blockhash } = await connection.getLatestBlockhash("confirmed");
   transaction.recentBlockhash = blockhash;
   transaction.partialSign(mint);
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useSolanaWallet } from "@/hooks/useSolanaWallet";
 import { useUserData } from "@/hooks/useUserData";
@@ -48,6 +48,7 @@ export function TrendingBoard() {
   const [selected, setSelected] = useState<TrendingToken | null>(null);
   const [devBuy, setDevBuy] = useState("0.05");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const wallet = useSolanaWallet();
   const userData = useUserData(wallet.address);
 
@@ -82,7 +83,7 @@ export function TrendingBoard() {
   }, [category]);
 
   async function copyToken() {
-    if (!selected) return;
+    if (!selected || busyRef.current) return;
     setNotice(null);
     if (!wallet.address) {
       setNotice("Connectez votre wallet pour copier ce token.");
@@ -93,6 +94,7 @@ export function TrendingBoard() {
       setNotice("Le dev buy minimum est de 0,05 SOL.");
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     try {
       // DexScreener ne fournit pas de metadata_uri : on publie nous-mêmes les métadonnées
@@ -164,12 +166,9 @@ export function TrendingBoard() {
         skipPreflight: false,
         maxRetries: 5,
       });
-      await confirmSignature(connection, signature);
 
-      const noticeText = `Token copié : ${built.mintAddress} · tx ${signature} · min. reçu ${built.tokenAmount} (attendu ${built.expectedTokenAmount}, slippage 1 %)`;
-      setSelected(null);
-      setNotice(noticeText);
-
+      // Historique avant confirmation : un timeout ne laisse plus de token orphelin.
+      let historyError: string | null = null;
       try {
         await userData.appendToken({
           tokenAddress: built.mintAddress,
@@ -179,11 +178,18 @@ export function TrendingBoard() {
           isPumpfun: true,
         });
       } catch {
-        setNotice(`Token créé (${built.mintAddress}), historique local non écrit.`);
+        historyError = `Token créé (${built.mintAddress}), historique local non écrit.`;
       }
+
+      await confirmSignature(connection, signature);
+
+      const noticeText = `Token copié : ${built.mintAddress} · tx ${signature} · min. reçu ${built.tokenAmount} (attendu ${built.expectedTokenAmount}, slippage 1 %)`;
+      setSelected(null);
+      setNotice(historyError ?? noticeText);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Échec de la copie.");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

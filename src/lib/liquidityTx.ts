@@ -104,6 +104,36 @@ function readU64(data: Uint8Array, offset: number): bigint {
   return value;
 }
 
+export function base58Decode(input: string): Uint8Array {
+  let zeros = 0;
+  while (zeros < input.length && input[zeros] === "1") zeros += 1;
+  let value = 0n;
+  for (const char of input) {
+    const digit = BASE58_ALPHABET.indexOf(char);
+    if (digit < 0) throw new Error(`Caractère base58 invalide: ${char}`);
+    value = value * 58n + BigInt(digit);
+  }
+  const body: number[] = [];
+  while (value > 0n) {
+    body.unshift(Number(value % 256n));
+    value /= 256n;
+  }
+  const out = new Uint8Array(Math.max(32, zeros + body.length));
+  out.set(body, out.length - body.length);
+  return out;
+}
+
+function compareBase58(a: string, b: string): number {
+  const ba = base58Decode(a);
+  const bb = base58Decode(b);
+  const len = Math.max(ba.length, bb.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (ba[i] ?? 0) - (bb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 const RENT_BUFFER = 30_000_000n;
 const MAX_ACCOUNT_SPACE = 10_240n;
 
@@ -162,14 +192,30 @@ export function assertPreparedTransaction(
     if (!cpmmKeys.includes(expected.mintA) || !cpmmKeys.includes(expected.mintB)) {
       throw new Error("Transaction refusée : les mints du pool ne correspondent pas à la demande.");
     }
+    // Montants CPMM (data SDK actuelle : disc 8 octets, puis montant minttrié 1, montant mintrié 2, openTime).
+    requireLength(cpmm[0].data, 32, "CPMM createPool");
+    const sortedMints = [expected.mintA, expected.mintB].sort(compareBase58);
+    const expectedAmounts = sortedMints.map((mint) => (mint === expected.mintA ? expected.amountA : expected.amountB));
+    if (readU64(cpmm[0].data, 8) !== expectedAmounts[0] || readU64(cpmm[0].data, 16) !== expectedAmounts[1]) {
+      throw new Error("Transaction refusée : montants de création du pool incohérents avec la demande.");
+    }
+    const openTime = readU64(cpmm[0].data, 24);
+    const nowSeconds = BigInt(Math.floor(Date.now() / 1000));
+    if (openTime > nowSeconds + 3600n) {
+      throw new Error("Transaction refusée : ouverture du pool programmée trop loin dans le futur.");
+    }
   }
 
   const created = new Set<string>();
   for (const instruction of transaction.instructions) {
+    if (instruction.programId === SYSTEM_PROGRAM_ID && instruction.data.length >= 4 && instruction.keys[1]) {
+      const disc = readU32(instruction.data, 0);
+      // CreateAccount (0) et CreateAccountWithSeed (3) créent le compte en keys[1].
+      if (disc === 0 || disc === 3) created.add(instruction.keys[1]);
+    }
     if (
-      instruction.programId === SYSTEM_PROGRAM_ID &&
-      instruction.data.length >= 4 &&
-      readU32(instruction.data, 0) === 0 &&
+      instruction.programId === ASSOCIATED_TOKEN_PROGRAM_ID &&
+      (instruction.data[0] === 0 || instruction.data[0] === 1) &&
       instruction.keys[1]
     ) {
       created.add(instruction.keys[1]);
@@ -180,7 +226,9 @@ export function assertPreparedTransaction(
   const isKnownSource = (key: string) =>
     key === expected?.ataA || key === expected?.ataB || created.has(key);
 
-  // Mint associé à chaque compte créé dans la tx (via InitializeAccount : [compte, mint, autorité]).
+  // Mint associé à chaque compte créé dans la tx :
+  // - InitializeAccount (Token disc 1) : [compte, mint, autorité, ...]
+  // - création ATA : [payeur, ata, propriétaire, mint, ...]
   const createdMint = new Map<string, string>();
   if (expected) {
     for (const instruction of transaction.instructions) {
@@ -192,10 +240,17 @@ export function assertPreparedTransaction(
       ) {
         createdMint.set(instruction.keys[0], instruction.keys[1]);
       }
+      if (
+        instruction.programId === ASSOCIATED_TOKEN_PROGRAM_ID &&
+        instruction.keys[1] &&
+        instruction.keys[3]
+      ) {
+        createdMint.set(instruction.keys[1], instruction.keys[3]);
+      }
     }
   }
 
-  /** Montants acceptés pour une source donnée, dérivés du mint vérifié (pas de défaut amountB). */
+  /** Montant autorisé pour une source créée : dérivé de son mint, jamais par défaut. */
   function allowedAmountsFor(source: string, verifiedMint?: string): bigint[] {
     if (!expected) return [];
     if (source === expected.ataA) return [expected.amountA];
@@ -203,11 +258,40 @@ export function assertPreparedTransaction(
     const mint = verifiedMint ?? createdMint.get(source);
     if (mint === expected.mintA) return [expected.amountA];
     if (mint === expected.mintB) return [expected.amountB];
-    if (mint) throw new Error("Transaction refusée : mint de la source créé inattendu.");
-    return [expected.amountA, expected.amountB];
+    throw new Error("Transaction refusée : mint de la source créée indéterminable.");
   }
 
+  // Plafond cumulatif de SOL sortant via le System Program (anti-drain multi-instructions).
+  let systemOut = 0n;
+  const systemCap = expected ? expected.amountB + 100_000_000n : 10_000_000n;
+  const addSystemOut = (lamports: bigint) => {
+    systemOut += lamports;
+    if (systemOut > systemCap) {
+      throw new Error("Transaction refusée : total SOL sortant excessif.");
+    }
+  };
+
   for (const instruction of transaction.instructions) {
+    if (instruction.programId === COMPUTE_BUDGET_PROGRAM_ID) {
+      const disc = instruction.data[0];
+      if (disc === 2) {
+        // SetComputeUnitLimit : unités u32 @1.
+        requireLength(instruction.data, 5, "ComputeBudget");
+        if (readU32(instruction.data, 1) > 1_400_000) {
+          throw new Error("Transaction refusée : limite d'unités de calcul excessive.");
+        }
+      } else if (disc === 3) {
+        // SetComputeUnitPrice : micro-lamports par unité u64 @1.
+        requireLength(instruction.data, 9, "ComputeBudget");
+        if (readU64(instruction.data, 1) > 2_000_000n) {
+          throw new Error("Transaction refusée : prix d'unité de calcul excessif.");
+        }
+      } else {
+        throw new Error("Transaction refusée : instruction ComputeBudget non autorisée.");
+      }
+      continue;
+    }
+
     if (instruction.programId === TOKEN_PROGRAM_ID_BASE58) {
       if (!expected) {
         throw new Error("Transaction refusée : instruction Token inattendue dans la préparation.");
@@ -271,17 +355,32 @@ export function assertPreparedTransaction(
 
     if (instruction.programId === SYSTEM_PROGRAM_ID) {
       const disc = systemDisc(instruction);
-      if (disc === 0) {
-        // CreateAccount : lamports u64 @4, space u64 @12, owner @20..52.
-        requireLength(instruction.data, 52, "CreateAccount");
-        const lamports = readU64(instruction.data, 4);
-        const space = readU64(instruction.data, 12);
-        const owner = base58Encode(instruction.data.subarray(20, 52));
-        const allowedOwners = new Set([
-          TOKEN_PROGRAM_ID_BASE58,
-          ASSOCIATED_TOKEN_PROGRAM_ID,
-          SYSTEM_PROGRAM_ID,
-        ]);
+      const allowedOwners = new Set([
+        TOKEN_PROGRAM_ID_BASE58,
+        ASSOCIATED_TOKEN_PROGRAM_ID,
+        SYSTEM_PROGRAM_ID,
+      ]);
+      if (disc === 0 || disc === 3) {
+        // CreateAccount (0) : lamports u64 @4, space u64 @12, owner @20..52.
+        // CreateAccountWithSeed (3) : disc u32, base 32 @4, seed (len u32 @36 + octets),
+        // lamports/space/owner ensuite (offsets dynamiques).
+        let lamports: bigint;
+        let space: bigint;
+        let owner: string;
+        if (disc === 0) {
+          requireLength(instruction.data, 52, "CreateAccount");
+          lamports = readU64(instruction.data, 4);
+          space = readU64(instruction.data, 12);
+          owner = base58Encode(instruction.data.subarray(20, 52));
+        } else {
+          requireLength(instruction.data, 40, "CreateAccountWithSeed");
+          const seedLength = readU32(instruction.data, 36);
+          const lamportsAt = 40 + seedLength;
+          requireLength(instruction.data, lamportsAt + 48, "CreateAccountWithSeed");
+          lamports = readU64(instruction.data, lamportsAt);
+          space = readU64(instruction.data, lamportsAt + 8);
+          owner = base58Encode(instruction.data.subarray(lamportsAt + 16, lamportsAt + 48));
+        }
         if (!allowedOwners.has(owner)) {
           throw new Error("Transaction refusée : propriétaire de compte créé inattendu.");
         }
@@ -291,6 +390,10 @@ export function assertPreparedTransaction(
         if (expected && lamports > expected.amountB + RENT_BUFFER + 10_000_000n) {
           throw new Error("Transaction refusée : lamports créés excessifs.");
         }
+        if (!expected && lamports > 10_000_000n) {
+          throw new Error("Transaction refusée : lamports créés excessifs en préparation.");
+        }
+        addSystemOut(lamports);
       } else if (disc === 2) {
         // Transfer : lamports u64 @4.
         requireLength(instruction.data, 12, "Transfer System");
@@ -303,6 +406,7 @@ export function assertPreparedTransaction(
         if (lamports > expected.amountB + RENT_BUFFER) {
           throw new Error("Transaction refusée : montant SOL transféré excessif.");
         }
+        addSystemOut(lamports);
       } else {
         throw new Error("Transaction refusée : instruction System non autorisée.");
       }
@@ -310,8 +414,12 @@ export function assertPreparedTransaction(
     }
 
     if (instruction.programId === ASSOCIATED_TOKEN_PROGRAM_ID) {
-      if (
-        expected &&
+      if (!expected) {
+        // Préparation ATA : le propriétaire du compte créé doit être le wallet.
+        if (instruction.keys[2] && instruction.keys[2] !== wallet) {
+          throw new Error("Transaction refusée : ATA créée pour un tiers en préparation.");
+        }
+      } else if (
         instruction.keys[1] &&
         expected.ataA &&
         instruction.keys[1] !== expected.ataA &&

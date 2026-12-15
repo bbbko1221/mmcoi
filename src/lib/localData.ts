@@ -64,6 +64,9 @@ export async function readLocalData(): Promise<LocalData> {
   if (typeof data.version === "number" && data.version > SCHEMA_VERSION) {
     throw new Error(`Version de schéma non prise en charge: ${data.version}.`);
   }
+  if (!("createdTokens" in data) && !("createdPools" in data)) {
+    throw new Error(`Fichier ${FILE} illisible (schéma inattendu). Restaurez ${BACKUP_FILE} ou corrigez le fichier.`);
+  }
   return { createdTokens: asEntries(data.createdTokens), createdPools: asEntries(data.createdPools) };
 }
 
@@ -117,6 +120,7 @@ export async function claimLocalData(kind: EntryKind, key: string, wallet: strin
       (item) => String((kind === "tokens" ? item.tokenAddress ?? item.txId ?? "" : item.txId ?? "")) === key,
     );
     if (!entry) throw new Error("Entrée introuvable.");
+    if (entry.wallet) throw new Error("Entrée déjà attribuée à un wallet.");
     entry.wallet = wallet;
     await writeAtomic(current);
     return current;

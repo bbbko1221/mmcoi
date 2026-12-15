@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { useSolanaWallet } from "@/hooks/useSolanaWallet";
 import { useUserData } from "@/hooks/useUserData";
@@ -85,6 +85,7 @@ export function CreateTokenForm() {
   const [dragActive, setDragActive] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [success, setSuccess] = useState<{ mint: string; signature: string } | null>(null);
   const wallet = useSolanaWallet();
   const userData = useUserData(wallet.address);
@@ -116,6 +117,7 @@ export function CreateTokenForm() {
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busyRef.current) return;
     setNotice(null);
     setSuccess(null);
 
@@ -131,6 +133,7 @@ export function CreateTokenForm() {
 
     // Aucune télémétrie : on ne contacte aucun endpoint annexe avant la création.
 
+    busyRef.current = true;
     setBusy(true);
     try {
       const form = new FormData();
@@ -169,19 +172,15 @@ export function CreateTokenForm() {
       if (!simulation.ok) {
         throw new Error(formatSimulation(simulation));
       }
-      setNotice(formatSimulation(simulation));
-
-      // Le mint est déjà signé dans le builder ; seule la signature du wallet reste à ajouter.
       const signed = await wallet.signTransaction(built.transaction);
       const signature = await connection.sendRawTransaction(signed.serialize(), {
         skipPreflight: false,
         maxRetries: 5,
       });
-      await confirmSignature(connection, signature);
 
-      setSuccess({ mint: built.mintAddress, signature });
-
-      // L'historique local ne doit jamais masquer une création réussie on-chain.
+      // Historique écrit dès l'envoi : un timeout de confirmation ne peut plus
+      // produire un token orphelin sans trace locale.
+      let historyError: string | null = null;
       try {
         await userData.appendToken({
           tokenAddress: built.mintAddress,
@@ -193,13 +192,17 @@ export function CreateTokenForm() {
           creationDate: new Date().toISOString(),
         });
       } catch {
-        setNotice(
-          "Token créé on-chain, mais l'historique local n'a pas pu être écrit. Vérifiez ./data/tokens.json.",
-        );
+        historyError = "Token envoyé, mais l'historique local n'a pas pu être écrit. Vérifiez ./data/tokens.json.";
       }
+
+      await confirmSignature(connection, signature);
+
+      setSuccess({ mint: built.mintAddress, signature });
+      if (historyError) setNotice(historyError);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Échec de la création du token.");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

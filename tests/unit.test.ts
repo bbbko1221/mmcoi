@@ -254,6 +254,26 @@ const ATA_A = "AtaA1111111111111111111111111111111111111";
 const VAULT = "Vault11111111111111111111111111111111111";
 const ATTACKER = "Attacker1111111111111111111111111111111";
 
+/** Data CPMM réelle (32 o) : disc 8 o, montant mint trié 1, montant mint trié 2, openTime 0. */
+function cpmmData(amountA = 1_000_000n, amountB = 100_000_000n): Uint8Array {
+  const mints = [MINT_A, "So11111111111111111111111111111111111111112"];
+  const sorted = [...mints].sort((a, b) => {
+    const ba = base58Decode(a);
+    const bb = base58Decode(b);
+    for (let i = 0; i < 32; i += 1) {
+      const diff = ba[i] - bb[i];
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  });
+  const amounts = sorted.map((mint) => (mint === MINT_A ? amountA : amountB));
+  const data = new Uint8Array(32);
+  data.set([175, 175, 109, 31, 13, 152, 155, 237], 0);
+  data.set(u64Bytes(amounts[0]), 8);
+  data.set(u64Bytes(amounts[1]), 16);
+  return data;
+}
+
 function poolTx(dest: string, amount: bigint) {
   return {
     feePayer: WALLET_A,
@@ -261,7 +281,7 @@ function poolTx(dest: string, amount: bigint) {
       {
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
         keys: [MINT_A, "So11111111111111111111111111111111111111112", VAULT],
-        data: new Uint8Array([1, 2, 3]),
+        data: cpmmData(),
       },
       {
         programId: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
@@ -352,7 +372,7 @@ test("TransferChecked officiel [source, mint, destination, autorité] validé", 
       {
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
         keys: [MINT_A, "So11111111111111111111111111111111111111112", VAULT],
-        data: new Uint8Array([1, 2, 3]),
+        data: cpmmData(),
       },
       {
         programId: TOKEN_PROGRAM,
@@ -442,7 +462,7 @@ test("source créée dans la tx : le montant suit le mint vérifié, pas un déf
       {
         programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
         keys: [MINT_A, "So11111111111111111111111111111111111111112", VAULT],
-        data: new Uint8Array([1, 2, 3]),
+        data: cpmmData(),
       },
       {
         programId: "11111111111111111111111111111111",
@@ -487,6 +507,97 @@ test("source créée dans la tx : le montant suit le mint vérifié, pas un déf
   });
   assert.doesNotThrow(() => assertPreparedTransaction(plainWith(1_000_000n), WALLET_A, expectedPool));
   assert.throws(() => assertPreparedTransaction(plainWith(100_000_000n), WALLET_A, expectedPool), /montant/);
+
+  // Sans InitializeAccount lisible, le mint de la source créée est indéterminable : refus.
+  const withoutInit = {
+    ...base,
+    instructions: base.instructions.filter(
+      (instruction) => !(instruction.programId === TOKEN_PROGRAM && instruction.data[0] === 1),
+    ),
+  };
+  assert.throws(
+    () =>
+      assertPreparedTransaction(
+        {
+          ...withoutInit,
+          instructions: [
+            ...withoutInit.instructions,
+            {
+              programId: TOKEN_PROGRAM,
+              keys: [CREATED, VAULT, WALLET_A],
+              data: new Uint8Array([3, ...u64Bytes(1_000_000n)]),
+            },
+          ],
+        },
+        WALLET_A,
+        expectedPool,
+      ),
+    /indéterminable/,
+  );
+});
+
+function seedAccountData(lamports: bigint, space: bigint, owner: string, seed = "seed-de-test-32-caracteres-1234"): Uint8Array {
+  const seedBytes = new TextEncoder().encode(seed);
+  const data = new Uint8Array(4 + 32 + 4 + seedBytes.length + 8 + 8 + 32);
+  data.set(u32Bytes(3), 0);
+  data.set(base58Decode(WALLET_A), 4);
+  data.set(u32Bytes(seedBytes.length), 36);
+  data.set(seedBytes, 40);
+  const at = 40 + seedBytes.length;
+  data.set(u64Bytes(lamports), at);
+  data.set(u64Bytes(space), at + 8);
+  data.set(base58Decode(owner), at + 16);
+  return data;
+}
+
+test("transaction SDK réelle (WSOL temporaire) : CreateAccountWithSeed accepté, montants CPMM vérifiés", () => {
+  const TEMP = "TempWSOL11111111111111111111111111111111";
+  const base = {
+    feePayer: WALLET_A,
+    instructions: [
+      {
+        programId: "11111111111111111111111111111111",
+        keys: [WALLET_A, TEMP],
+        data: seedAccountData(102_039_280n, 165n, TOKEN_PROGRAM),
+      },
+      {
+        programId: TOKEN_PROGRAM,
+        keys: [TEMP, "So11111111111111111111111111111111111111112", WALLET_A, "SysvarRent111111111111111111111111111111111"],
+        data: new Uint8Array([1]),
+      },
+      {
+        programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+        keys: [WALLET_A, MINT_A, "So11111111111111111111111111111111111111112", VAULT, TEMP],
+        data: cpmmData(),
+      },
+      {
+        programId: TOKEN_PROGRAM,
+        keys: [TEMP, WALLET_A, WALLET_A],
+        data: new Uint8Array([9]),
+      },
+    ],
+  };
+  assert.doesNotThrow(() => assertPreparedTransaction(base, WALLET_A, expectedPool));
+
+  // Propriétaire du compte temporaire falsifié.
+  const wrongOwner = structuredClone(base) as typeof base;
+  wrongOwner.instructions[0].data = seedAccountData(102_039_280n, 165n, ATTACKER);
+  assert.throws(() => assertPreparedTransaction(wrongOwner, WALLET_A, expectedPool), /propriétaire/);
+
+  // Montants CPMM falsifiés dans la data de l'instruction de pool.
+  const wrongAmounts = structuredClone(base) as typeof base;
+  wrongAmounts.instructions[2].data = cpmmData(9_999_999n, 100_000_000n);
+  assert.throws(() => assertPreparedTransaction(wrongAmounts, WALLET_A, expectedPool), /montants de création/);
+});
+
+test("bornes cumulatives et ComputeBudget", () => {
+  const tx = poolTx(VAULT, 1_000_000n);
+  tx.instructions.push({
+    programId: "ComputeBudget111111111111111111111111111111",
+    keys: [],
+    data: new Uint8Array([3, ...u64Bytes(99_000_000n)]),
+  });
+  assert.throws(() => assertPreparedTransaction(tx, WALLET_A, expectedPool), /prix d'unité/);
 });
 
 test("readJsonBounded : borne appliquée avant parsing", async () => {

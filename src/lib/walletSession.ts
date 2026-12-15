@@ -38,7 +38,13 @@ export function createWalletSession(getProvider: () => InjectedWalletLike | null
 
   /** Seul un événement "connect" lève la suppression (comportement Phantom). */
   function handleProviderEvent(event: string): void {
-    if (event === "connect") suppressed = false;
+    if (event === "connect") {
+      suppressed = false;
+    } else if (event === "disconnect") {
+      // Déconnexion initiée dans l'extension : même traitement qu'un disconnect du site.
+      if (state.address) lastDisconnected = state.address;
+      suppressed = true;
+    }
     refresh();
   }
 
@@ -60,6 +66,7 @@ export function createWalletSession(getProvider: () => InjectedWalletLike | null
       return key;
     } catch (cause) {
       state.error = cause instanceof Error ? cause.message : "Connexion refusée.";
+      suppressed = true;
       return null;
     }
   }
@@ -85,7 +92,10 @@ export function createWalletSession(getProvider: () => InjectedWalletLike | null
     if (!provider) throw new Error("Wallet non connecté.");
     const current = provider.publicKey ?? null;
     if (!current) throw new Error("Wallet déconnecté : reconnectez-le.");
-    if (transaction.feePayer && !transaction.feePayer.equals(current)) {
+    if (!transaction.feePayer) {
+      throw new Error("Transaction refusée : payeur (feePayer) manquant, signature impossible à vérifier.");
+    }
+    if (!transaction.feePayer.equals(current)) {
       throw new Error(
         "Le compte actif du wallet a changé depuis la préparation de la transaction. Reconnectez-vous et recommencez.",
       );

@@ -126,13 +126,13 @@ export async function buildCreateTokenTransaction({
 
   // Aucun transfert de frais de service : seul le réseau Solana est payé.
   transaction.feePayer = payer;
-  const { blockhash } = await connection.getLatestBlockhash("finalized");
+  const { blockhash } = await connection.getLatestBlockhash("confirmed");
   transaction.recentBlockhash = blockhash;
   transaction.partialSign(mint);
 
   return {
     transaction,
-    signers: [],
+    signers: [mint],
     mintAddress: mint.publicKey.toBase58(),
   };
 }
