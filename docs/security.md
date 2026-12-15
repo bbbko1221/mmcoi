@@ -93,15 +93,21 @@ Limites assumées (audit transversal) :
   wallet éphémère et mint éphémère générés en mémoire, secrets jamais journalisés
   ni sérialisés (seules les clés publiques sont écrites, y compris dans le fichier
   relais temporaire de financement, supprimé dès le seuil franchi). Procédure
-  d'arrêt : le reliquat SOL du payer est balayé vers `DEVNET_RECOVERY_ADDRESS`
-  (clé publique requise **avant** tout financement), le solde est relu, et la
-  keypair n'est effacée (`secretKey.fill(0)` sur la copie interne web3.js) qu'après
-  confirmation d'un solde nul ou ≤ frais de base ; la keypair du mint est effacée
-  dès la confirmation du mint. Si le balayage échoue, le run sort en FAIL avec le
-  solde restant journalisé — les fonds Devnet résiduels sont alors inaccessibles
-  après sortie du processus, d'où l'obligation de recovery. Un premier
-  SIGINT/SIGTERM demande l'arrêt propre, un second abandonne explicitement le
-  balayage (tracé). Portes de solde : relecture après airdrop (même en erreur) et
+  d'arrêt (module testé `src/lib/devnetRecovery.ts`, RPC simulé en tests) : le
+  reliquat SOL du payer est balayé vers `DEVNET_RECOVERY_ADDRESS` (clé publique
+  requise **avant** tout financement), le solde est relu, et la keypair n'est
+  effacée (`secretKey.fill(0)` sur la copie interne web3.js) **que** si le solde
+  est confirmé nul ou ≤ frais de base après balayage — ou si l'opérateur a
+  confirmé explicitement l'abandon. Si le balayage échoue (RPC KO, transaction
+  rejetée, confirmation indisponible), le processus **reste en vie** et réessaie
+  périodiquement : aucune sortie normale ne détruit la dernière clé permettant
+  de récupérer un solde positif, et le `finally` du script n'efface jamais la
+  keypair payer lui-même. Pendant la recovery, le 1er signal arme un abandon
+  explicite (avertissement + fenêtre de 10 s), le 2e signal dans la fenêtre le
+  confirme — seul ce geste distinct autorise l'effacement avec solde positif,
+  tracé comme abandon. Limite résiduelle assumée : un kill dur du processus
+  perd la mémoire (keypair incluse) — d'où la recovery obligatoire avant
+  financement. Portes de solde : relecture après airdrop (même en erreur) et
   après attente manuelle, seuil avant setup ATA, exigence
   `amountB + marge System (100M) + createPoolFee + tampon` avant préparation et
   relecture avant signature — un solde insuffisant bloque avant tout envoi.

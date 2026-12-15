@@ -1,0 +1,173 @@
+import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+
+import { confirmSignature } from "./confirmSignature";
+
+export type CleanupResult = {
+  /** Solde confirmé nul ou ≤ frais de base après balayage. */
+  recovered: boolean;
+  /** La keypair a été effacée (recovered, ou abandon explicitement confirmé). */
+  wiped: boolean;
+  /** L'opérateur a confirmé l'abandon (second signal en fenêtre) avec solde positif. */
+  abandoned: boolean;
+  remainingLamports: number | null;
+  sweptLamports: number;
+  signature: string | null;
+  attempts: number;
+};
+
+export type RecoveryConnectionLike = {
+  getBalance(pubkey: PublicKey): Promise<number>;
+  getAccountInfo(pubkey: PublicKey): Promise<{ owner: PublicKey } | null>;
+  getLatestBlockhash(commitment: "confirmed"): Promise<{ blockhash: string }>;
+  sendRawTransaction(
+    raw: Uint8Array,
+    options?: { skipPreflight?: boolean; maxRetries?: number },
+  ): Promise<string>;
+};
+
+/**
+ * Efface la copie canonique interne du secret. Limite JS assumée : le getter
+ * public de web3.js retourne une copie (y faire fill(0) serait sans effet sur
+ * l'original) et les copies transitoires de partialSign ne sont pas effaçables.
+ */
+export function wipeKeypair(kp: Keypair | null): void {
+  if (!kp) return;
+  try {
+    (kp as unknown as { _keypair?: { secretKey?: Uint8Array } })._keypair?.secretKey?.fill(0);
+  } catch {
+    // copie interne inaccessible : l'effacement reste best-effort
+  }
+  try {
+    kp.secretKey.fill(0);
+  } catch {
+    // idem
+  }
+}
+
+const defaultSleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Récupération du reliquat d'un wallet éphémère — procédure d'arrêt sûre.
+ *
+ * Invariant central : la keypair n'est JAMAIS effacée tant que le solde n'est
+ * pas confirmé nul (ou ≤ frais de base) après un balayage confirmé. Si les
+ * tentatives échouent (RPC KO, transaction rejetée, confirmation indisponible),
+ * le résultat est `recovered:false, wiped:false` — l'appelant doit conserver
+ * le processus vivant et réessayer (ou obtenir un abandon explicite confirmé,
+ * auquel cas seulement `wiped:true` avec `abandoned:true`).
+ *
+ * Toutes les dépendances réseau sont injectables pour des tests déterministes
+ * sans RPC (voir tests/unit.test.ts).
+ */
+export async function recoverEphemeralFunds(opts: {
+  payer: Keypair;
+  recovery: PublicKey | null;
+  connection: RecoveryConnectionLike;
+  maxAttempts?: number;
+  feeLamports?: number;
+  sleep?: (ms: number) => Promise<void>;
+  confirm?: (signature: string) => Promise<unknown>;
+  isAbandoned?: () => boolean;
+  wipe?: (kp: Keypair) => void;
+  onAttemptFailure?: (info: {
+    attempt: number;
+    error: unknown;
+    balanceLamports: number | null;
+  }) => void;
+}): Promise<CleanupResult> {
+  const fee = opts.feeLamports ?? 5_000;
+  const maxAttempts = opts.maxAttempts ?? 6;
+  const sleep = opts.sleep ?? defaultSleep;
+  const wipe = opts.wipe ?? wipeKeypair;
+  const isAbandoned = opts.isAbandoned ?? (() => false);
+  const confirm =
+    opts.confirm ?? ((signature: string) => confirmSignature(opts.connection as never, signature, { timeoutMs: 60_000 }));
+
+  const result: CleanupResult = {
+    recovered: false,
+    wiped: false,
+    abandoned: false,
+    remainingLamports: null,
+    sweptLamports: 0,
+    signature: null,
+    attempts: 0,
+  };
+  const readBalance = async (): Promise<number | null> => {
+    try {
+      return await opts.connection.getBalance(opts.payer.publicKey);
+    } catch {
+      return null;
+    }
+  };
+
+  let balance = await readBalance();
+  result.remainingLamports = balance;
+  if (balance !== null && balance <= fee) {
+    result.recovered = true;
+    wipe(opts.payer);
+    result.wiped = true;
+    return result;
+  }
+  if (!opts.recovery) {
+    return result; // jamais d'effacement sans récupération confirmée
+  }
+  const recoveryInfo = await opts.connection.getAccountInfo(opts.recovery).catch(() => null);
+  if (
+    opts.recovery.equals(opts.payer.publicKey) ||
+    (recoveryInfo && !recoveryInfo.owner.equals(SystemProgram.programId))
+  ) {
+    return result;
+  }
+
+  while (result.attempts < maxAttempts && !isAbandoned()) {
+    result.attempts += 1;
+    balance = await readBalance();
+    result.remainingLamports = balance;
+    if (balance !== null && balance <= fee) break;
+    if (balance === null) {
+      opts.onAttemptFailure?.({ attempt: result.attempts, error: new Error("RPC illisible"), balanceLamports: null });
+      await sleep(5_000);
+      continue;
+    }
+    try {
+      const amount = balance - fee;
+      const tx = new Transaction({
+        feePayer: opts.payer.publicKey,
+        recentBlockhash: (await opts.connection.getLatestBlockhash("confirmed")).blockhash,
+      }).add(
+        SystemProgram.transfer({
+          fromPubkey: opts.payer.publicKey,
+          toPubkey: opts.recovery,
+          lamports: amount,
+        }),
+      );
+      tx.partialSign(opts.payer);
+      const sig = await opts.connection.sendRawTransaction(tx.serialize(), {
+        skipPreflight: false,
+        maxRetries: 5,
+      });
+      await confirm(sig);
+      result.sweptLamports += amount;
+      result.signature = sig;
+      balance = await readBalance();
+      result.remainingLamports = balance;
+    } catch (error) {
+      balance = await readBalance();
+      result.remainingLamports = balance;
+      opts.onAttemptFailure?.({ attempt: result.attempts, error, balanceLamports: balance });
+      await sleep(5_000);
+    }
+  }
+
+  balance = await readBalance();
+  result.remainingLamports = balance;
+  result.recovered = balance !== null && balance <= fee;
+  result.abandoned = !result.recovered && isAbandoned();
+  if (result.recovered || result.abandoned) {
+    // Seuls deux cas effacent : solde récupéré/confirmé nul, ou abandon
+    // explicitement confirmé par l'opérateur (second signal en fenêtre).
+    wipe(opts.payer);
+    result.wiped = true;
+  }
+  return result;
+}

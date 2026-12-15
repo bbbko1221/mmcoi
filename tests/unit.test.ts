@@ -8,6 +8,7 @@ import { byteLength, sanitizeHistoryEntry, validateTokenForm } from "../src/lib/
 import { categorizeByWallet } from "../src/lib/walletFilter";
 import { createWalletSession } from "../src/lib/walletSession";
 import { confirmSignature, signatureFailureStatus } from "../src/lib/confirmSignature";
+import { recoverEphemeralFunds, wipeKeypair } from "../src/lib/devnetRecovery";
 import {
   clusterFromRpcUrl,
   cpmmFeeAccountForCluster,
@@ -308,6 +309,208 @@ test("signatureFailureStatus : rejet on-chain = failed, timeout/RPC = unknown", 
   assert.equal(signatureFailureStatus(new Error("Confirmation non obtenue dans le délai imparti")), "unknown");
   assert.equal(signatureFailureStatus(new Error("ECONNREFUSED")), "unknown");
   assert.equal(signatureFailureStatus("429 Too Many Requests"), "unknown");
+});
+
+test("recovery éphémère : aucun effacement sans récupération confirmée (RPC simulé)", async () => {
+  const { Keypair: KP, SystemProgram: SP, Transaction: TX } = await import("@solana/web3.js");
+  const readU64Fake = (data: Uint8Array, off: number) => {
+    let v = 0n;
+    for (let i = 0; i < 8; i += 1) v |= BigInt(data[off + i] ?? 0) << BigInt(i * 8);
+    return v;
+  };
+  class FakeConn {
+    sendCalls = 0;
+    failuresBeforeSuccess = 0;
+    landOnSuccess = true;
+    ownerIsSystem = true;
+    constructor(public balance: number) {}
+    async getBalance() {
+      return this.balance;
+    }
+    async getAccountInfo() {
+      return this.ownerIsSystem ? { owner: SP.programId } : null;
+    }
+    async getLatestBlockhash() {
+      return { blockhash: KP.generate().publicKey.toBase58() };
+    }
+    async sendRawTransaction(raw: Uint8Array) {
+      this.sendCalls += 1;
+      if (this.sendCalls <= this.failuresBeforeSuccess) throw new Error("RPC KO");
+      if (this.landOnSuccess) {
+        const tx = TX.from(Buffer.from(raw));
+        let amount = 0n;
+        for (const ix of tx.instructions) {
+          if (ix.programId.equals(SP.programId) && ix.data[0] === 2) {
+            amount += readU64Fake(new Uint8Array(ix.data), 4);
+          }
+        }
+        this.balance -= Number(amount) + 5_000;
+      }
+      return "fake-sig";
+    }
+  }
+  const noSleep = async () => undefined;
+  const confirmOk = async () => undefined;
+  const spyWipe = () => {
+    const wiped: unknown[] = [];
+    return { wiped, wipe: ((kp: unknown) => { wiped.push(kp); }) as never };
+  };
+
+  // Solde nul : récupéré d'emblée, effacement autorisé, aucun envoi.
+  {
+    const payer = KP.generate();
+    const conn = new FakeConn(0);
+    const { wiped, wipe } = spyWipe();
+    const r = await recoverEphemeralFunds({
+      payer, recovery: KP.generate().publicKey, connection: conn, sleep: noSleep, confirm: confirmOk, wipe,
+    });
+    assert.equal(r.recovered, true);
+    assert.equal(wiped.length, 1);
+    assert.equal(conn.sendCalls, 0);
+  }
+  // Solde positif sans recovery : JAMAIS d'effacement, secret intact, aucun envoi.
+  {
+    const payer = KP.generate();
+    const before = [...payer.secretKey];
+    const conn = new FakeConn(1_000_000);
+    const { wiped, wipe } = spyWipe();
+    const r = await recoverEphemeralFunds({
+      payer, recovery: null, connection: conn, sleep: noSleep, confirm: confirmOk, wipe,
+    });
+    assert.equal(r.recovered, false);
+    assert.equal(r.wiped, false);
+    assert.equal(wiped.length, 0);
+    assert.equal(conn.sendCalls, 0);
+    assert.deepEqual([...payer.secretKey], before);
+  }
+  // Recovery = le payer lui-même : refusé sans effacement.
+  {
+    const payer = KP.generate();
+    const conn = new FakeConn(1_000_000);
+    const { wiped, wipe } = spyWipe();
+    const r = await recoverEphemeralFunds({
+      payer, recovery: payer.publicKey, connection: conn, sleep: noSleep, confirm: confirmOk, wipe,
+    });
+    assert.equal(r.recovered, false);
+    assert.equal(wiped.length, 0);
+    assert.equal(conn.sendCalls, 0);
+  }
+  // Le vrai wipeKeypair efface bien la copie interne du secret.
+  {
+    const kp = KP.generate();
+    wipeKeypair(kp);
+    assert.ok(kp.secretKey.every((b) => b === 0));
+  }
+});
+
+test("recovery éphémère : échecs répétés, confirmation indisponible, retry puis abandon", async () => {
+  const { Keypair: KP, SystemProgram: SP, Transaction: TX } = await import("@solana/web3.js");
+  const readU64Fake = (data: Uint8Array, off: number) => {
+    let v = 0n;
+    for (let i = 0; i < 8; i += 1) v |= BigInt(data[off + i] ?? 0) << BigInt(i * 8);
+    return v;
+  };
+  class FakeConn {
+    sendCalls = 0;
+    failuresBeforeSuccess = 0;
+    landOnSuccess = true;
+    constructor(public balance: number) {}
+    async getBalance() {
+      return this.balance;
+    }
+    async getAccountInfo() {
+      return { owner: SP.programId };
+    }
+    async getLatestBlockhash() {
+      return { blockhash: KP.generate().publicKey.toBase58() };
+    }
+    async sendRawTransaction(raw: Uint8Array) {
+      this.sendCalls += 1;
+      if (this.sendCalls <= this.failuresBeforeSuccess) throw new Error("RPC KO");
+      if (this.landOnSuccess) {
+        const tx = TX.from(Buffer.from(raw));
+        let amount = 0n;
+        for (const ix of tx.instructions) {
+          if (ix.programId.equals(SP.programId) && ix.data[0] === 2) {
+            amount += readU64Fake(new Uint8Array(ix.data), 4);
+          }
+        }
+        this.balance -= Number(amount) + 5_000;
+      }
+      return "fake-sig";
+    }
+  }
+  const noSleep = async () => undefined;
+  const spyWipe = () => {
+    const wiped: unknown[] = [];
+    return { wiped, wipe: ((kp: unknown) => { wiped.push(kp); }) as never };
+  };
+  const recovery = KP.generate().publicKey;
+
+  // Six échecs d'envoi : 6 tentatives, solde inchangé, JAMAIS d'effacement.
+  {
+    const payer = KP.generate();
+    const before = [...payer.secretKey];
+    const conn = new FakeConn(1_000_000);
+    conn.failuresBeforeSuccess = 999;
+    const { wiped, wipe } = spyWipe();
+    const r = await recoverEphemeralFunds({
+      payer, recovery, connection: conn, sleep: noSleep, confirm: async () => undefined, wipe,
+    });
+    assert.equal(r.attempts, 6);
+    assert.equal(conn.sendCalls, 6);
+    assert.equal(r.recovered, false);
+    assert.equal(r.wiped, false);
+    assert.equal(wiped.length, 0);
+    assert.equal(conn.balance, 1_000_000);
+    assert.deepEqual([...payer.secretKey], before);
+  }
+  // Balayage accepté par le RPC mais confirmation indisponible et aucun atterrissage : pas d'effacement.
+  {
+    const payer = KP.generate();
+    const conn = new FakeConn(1_000_000);
+    conn.landOnSuccess = false;
+    const { wiped, wipe } = spyWipe();
+    const r = await recoverEphemeralFunds({
+      payer, recovery, connection: conn, sleep: noSleep,
+      confirm: async () => { throw new Error("confirmation RPC indisponible"); }, wipe,
+    });
+    assert.equal(r.recovered, false);
+    assert.equal(r.wiped, false);
+    assert.equal(wiped.length, 0);
+    assert.equal(conn.balance, 1_000_000);
+  }
+  // Deux échecs puis succès atterri : récupéré, effacement seulement ensuite.
+  {
+    const payer = KP.generate();
+    const conn = new FakeConn(1_000_000);
+    conn.failuresBeforeSuccess = 2;
+    const { wiped, wipe } = spyWipe();
+    const r = await recoverEphemeralFunds({
+      payer, recovery, connection: conn, sleep: noSleep, confirm: async () => undefined, wipe,
+    });
+    assert.equal(r.recovered, true);
+    assert.equal(r.wiped, true);
+    assert.equal(r.sweptLamports, 995_000);
+    // Montant balayé (995 000) + frais réseau (5 000) prélevés : solde final 0.
+    assert.equal(conn.balance, 0);
+    assert.equal(wiped.length, 1);
+  }
+  // Abandon explicitement confirmé : effacement autorisé malgré le solde, tracé comme abandon.
+  {
+    const payer = KP.generate();
+    const conn = new FakeConn(1_000_000);
+    const { wiped, wipe } = spyWipe();
+    const r = await recoverEphemeralFunds({
+      payer, recovery, connection: conn, sleep: noSleep, confirm: async () => undefined,
+      isAbandoned: () => true, wipe,
+    });
+    assert.equal(r.recovered, false);
+    assert.equal(r.abandoned, true);
+    assert.equal(r.wiped, true);
+    assert.equal(wiped.length, 1);
+    assert.equal(conn.sendCalls, 0);
+  }
 });
 
 test("confirmSignature : erreur non-429 propagée immédiatement", async () => {

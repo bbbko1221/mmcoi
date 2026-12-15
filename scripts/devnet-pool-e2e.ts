@@ -18,19 +18,23 @@
  * - Historique écrit dans un répertoire temporaire (cwd isolé) : le vrai
  *   ./data/tokens.json est haché avant/après et doit rester inchangé.
  *
- * Cycle de vie des keypairs et procédure d'arrêt :
- * - payer : générée après les gardes cluster/recovery, utilisée jusqu'à la
- *   fin du run, puis balayage du reliquat → relecture du solde → effacement
- *   (wipeKeypair) seulement si solde nul ou ≤ frais de base. Si le balayage
- *   échoue (recovery absente/injoignable, RPC KO), le run sort en FAIL avec
- *   le solde restant journalisé : les fonds Devnet restants sont alors
- *   inaccessibles après sortie (la keypair ne survit pas au processus) —
- *   d'où l'obligation de recovery AVANT financement.
+ * Cycle de vie des keypairs et procédure d'arrêt (module testé
+ * src/lib/devnetRecovery.ts) :
+ * - payer : générée après les gardes cluster/recovery. La keypair n'est JAMAIS
+ *   effacée tant que le solde n'est ni récupéré (balayage confirmé, solde relu
+ *   nul ou ≤ frais de base) ni explicitement abandonné. Si le balayage échoue
+ *   (RPC KO, transaction rejetée, confirmation indisponible), le processus
+ *   RESTE EN VIE avec retries périodiques — sortir détruirait la seule clé
+ *   permettant la récupération. Le `finally` ne l'efface jamais lui-même.
  * - mintKeypair : générée juste avant la création du mint, effacée dès sa
- *   confirmation (aucun usage ultérieur).
- * - Un premier SIGINT/SIGTERM demande un arrêt propre (boucle d'attente et
- *   recovery s'interrompent proprement) ; un second abandonne explicitement
- *   le balayage — abandon tracé dans le rapport `recovery`.
+ *   confirmation (aucun usage ultérieur, aucun fonds sur ce compte).
+ * - Signaux : pendant le run, le 1er SIGINT/SIGTERM demande l'arrêt propre.
+ *   Pendant la recovery, le 1er signal arme un abandon explicite (avertissement
+ *   + fenêtre de 10 s), le 2e signal dans la fenêtre CONFIRME l'abandon :
+ *   seul ce geste distinct autorise l'effacement avec un solde positif, tracé
+ *   comme abandon dans le rapport final. Un kill dur reste hors procédure
+ *   (la mémoire du processus est perdue) — d'où la recovery obligatoire
+ *   AVANT tout financement.
  * - Aucun nettoyage on-chain des comptes créés (mint, ATA, pool) : seuls les
  *   lamports libres du compte système du payer sont récupérés.
  *
@@ -49,10 +53,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { Connection, Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
 
 import { clusterFromRpcUrl, cpmmProgramForCluster } from "../src/lib/cluster";
 import { confirmSignature, signatureFailureStatus } from "../src/lib/confirmSignature";
+import {
+  recoverEphemeralFunds,
+  wipeKeypair,
+  type CleanupResult,
+} from "../src/lib/devnetRecovery";
 import { WSOL_MINT } from "../src/lib/constants";
 import {
   assertPreparedTransaction,
@@ -72,8 +81,8 @@ const BALANCE_BUFFER_LAMPORTS = 50_000_000;
 const SYSTEM_OUT_HEADROOM_LAMPORTS = 100_000_000;
 /** Porte de solde avant un envoi de setup ATA (plafond setup 10M + frais). */
 const SETUP_MIN_BALANCE_LAMPORTS = 11_000_000;
-const SWEEP_FEE_LAMPORTS = 5_000;
-const SWEEP_MAX_ATTEMPTS = 6;
+/** Pause entre deux cycles de recovery quand le processus est maintenu en vie. */
+const RECOVERY_RETRY_MS = 30_000;
 const AMOUNT_A_RAW = "100000000"; // 100 tokens (mint éphémère : supply 1000, 6 décimales)
 const AMOUNT_B_LAMPORTS = "10000000"; // 0,01 SOL
 
@@ -100,13 +109,6 @@ type StepStatus = "PASS" | "FAIL" | "BLOCKED" | "WAITING";
 const WAIT_FOR_FUNDING = process.argv.includes("--wait-for-funding");
 const FUNDING_WAIT_MS = 15 * 60_000;
 const FUNDING_WALLET_FILE = path.join(tmpdir(), "token-studio-devnet-pool-wallet.txt");
-
-type CleanupResult = {
-  recovered: boolean;
-  remainingLamports: number | null;
-  sweptLamports: number;
-  signature: string | null;
-};
 
 class StepFailure extends Error {
   constructor(
@@ -140,26 +142,7 @@ async function sha256File(filePath: string): Promise<string | null> {
   }
 }
 
-/**
- * Efface la copie canonique interne du secret. Limite JS assumée : le getter
- * public de web3.js retourne une copie (y faire fill(0) serait sans effet sur
- * l'original) et les copies transitoires de partialSign ne sont pas effaçables.
- */
-function wipeKeypair(kp: Keypair | null): void {
-  if (!kp) return;
-  try {
-    (kp as unknown as { _keypair?: { secretKey?: Uint8Array } })._keypair?.secretKey?.fill(0);
-  } catch {
-    // copie interne inaccessible : l'effacement reste best-effort
-  }
-  try {
-    kp.secretKey.fill(0);
-  } catch {
-    // idem
-  }
-}
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 function toLike(tx: Transaction) {
   return {
@@ -189,122 +172,117 @@ async function main(): Promise<void> {
   let recovery: PublicKey | null = null;
   let funded = false;
   let cleanupDone = false;
-  let cleanupResult: CleanupResult = { recovered: true, remainingLamports: 0, sweptLamports: 0, signature: null };
+  let cleanupResult: CleanupResult = {
+    recovered: true,
+    wiped: false,
+    abandoned: false,
+    remainingLamports: 0,
+    sweptLamports: 0,
+    signature: null,
+    attempts: 0,
+  };
   let abortRequested = false;
-  let abandonCleanup = false;
+  // Machine à signaux : phase "run" = 1er signal -> arrêt propre demandé ;
+  // phase "recovery-hold" = 1er signal arme l'abandon (fenêtre 10 s, avertissement
+  // explicite), 2e signal dans la fenêtre = abandon CONFIRMÉ (seul cas où la
+  // keypair est effacée avec un solde positif, tracé comme tel).
+  let phase: "run" | "recovery-hold" = "run";
+  let abandonArmedAt: number | null = null;
+  let abandonConfirmed = false;
 
   const onSignal = () => {
+    const now = Date.now();
+    if (phase === "recovery-hold") {
+      if (abandonArmedAt !== null && now - abandonArmedAt <= 10_000) {
+        abandonConfirmed = true;
+        report("recovery", "BLOCKED", {
+          reason:
+            "ABANDON CONFIRMÉ par second signal : la keypair sera effacée avec le solde restant, définitivement inaccessible",
+          remainingLamports: cleanupResult.remainingLamports,
+        });
+      } else {
+        abandonArmedAt = now;
+        report("recovery", "WAITING", {
+          warning:
+            "Abandon armé : renvoyez SIGINT/SIGTERM sous 10 secondes pour CONFIRMER l'abandon (effacement de la keypair avec solde positif). Sans confirmation, le processus reste en vie et réessaie la recovery.",
+          remainingLamports: cleanupResult.remainingLamports,
+        });
+      }
+      return;
+    }
     if (!abortRequested) {
       abortRequested = true;
       report("recovery", "WAITING", { reason: "signal reçu : arrêt propre demandé (recovery puis sortie)" });
-    } else {
-      abandonCleanup = true;
     }
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
   /**
-   * Procédure d'arrêt unique : ne retourne recovered=true que si le solde du
-   * payer est nul (ou ≤ frais de base) APRÈS balayage confirmé vers recovery.
-   * N'efface la keypair payer qu'après cette confirmation (sinon l'effacement
-   * se fait en dernier filet dans le finally, abandon explicitement journalisé).
+   * Procédure d'arrêt unique, adossée au module testé `recoverEphemeralFunds` :
+   * tant que le reliquat n'est ni récupéré (solde confirmé nul après balayage)
+   * ni abandonné explicitement (double signal confirmé en fenêtre), la keypair
+   * payer n'est JAMAIS effacée et le processus reste en vie avec des retries
+   * périodiques — sortir détruirait la seule clé permettant la récupération.
    */
-  const recoverAndWipe = async (reason: string): Promise<CleanupResult> => {
+  const finalizeCleanup = async (reason: string): Promise<CleanupResult> => {
     if (cleanupDone) return cleanupResult;
-    cleanupDone = true;
-    const result: CleanupResult = { recovered: false, remainingLamports: null, sweptLamports: 0, signature: null };
-    cleanupResult = result;
     if (!payerRef || !connection) {
-      result.recovered = true;
-      result.remainingLamports = 0;
-      return result;
+      cleanupDone = true;
+      cleanupResult = {
+        recovered: true,
+        wiped: false,
+        abandoned: false,
+        remainingLamports: 0,
+        sweptLamports: 0,
+        signature: null,
+        attempts: 0,
+      };
+      return cleanupResult;
     }
     const payer = payerRef;
     const wallet = payer.publicKey.toBase58();
-    const readBalance = async (): Promise<number | null> => {
-      try {
-        return await connection!.getBalance(payer.publicKey);
-      } catch {
-        return null;
-      }
-    };
-
-    let balance = await readBalance();
-    if (balance !== null && balance <= SWEEP_FEE_LAMPORTS) {
-      result.recovered = true;
-      result.remainingLamports = balance;
-      report("recovery", "PASS", { wallet, reason, finalBalanceLamports: balance });
-      wipeKeypair(payerRef);
-      return result;
+    phase = "recovery-hold";
+    const runOnce = () =>
+      recoverEphemeralFunds({
+        payer,
+        recovery,
+        connection: connection!,
+        sleep,
+        isAbandoned: () => abandonConfirmed,
+        onAttemptFailure: ({ attempt, error, balanceLamports }) =>
+          report("recovery", "BLOCKED", { wallet, attempt, reason: safeError(error), balanceLamports }),
+      });
+    let result = await runOnce();
+    while (!result.recovered && !result.wiped) {
+      cleanupResult = result;
+      report("recovery", "WAITING", {
+        wallet,
+        reason,
+        remainingLamports: result.remainingLamports,
+        detail:
+          "keypair CONSERVÉE (jamais effacée avec un solde positif non récupéré) — processus maintenu en vie, nouvelle tentative dans 30 s. SIGINT: armer l'abandon; 2e SIGINT sous 10 s: abandon confirmé explicite.",
+      });
+      await sleep(RECOVERY_RETRY_MS);
+      result = await runOnce();
     }
-    if (!recovery) {
+    if (result.abandoned) {
       report("recovery", "BLOCKED", {
         wallet,
-        reason: `aucune adresse de recovery configurée après ${reason} — reliquat inaccessible après sortie`,
-        finalBalanceLamports: balance,
+        reason: "abandon confirmé par l'opérateur : keypair effacée avec solde restant inaccessible",
+        remainingLamports: result.remainingLamports,
       });
-      result.remainingLamports = balance;
-      return result;
-    }
-    const recoveryInfo = await connection.getAccountInfo(recovery).catch(() => null);
-    if (recovery.equals(payer.publicKey) || (recoveryInfo && !recoveryInfo.owner.equals(SystemProgram.programId))) {
-      report("recovery", "BLOCKED", { wallet, reason: "adresse de recovery invalide (même compte ou non-système)" });
-      result.remainingLamports = balance;
-      return result;
-    }
-
-    for (let attempt = 1; attempt <= SWEEP_MAX_ATTEMPTS && !abandonCleanup; attempt += 1) {
-      balance = await readBalance();
-      if (balance === null) {
-        report("recovery", "BLOCKED", { wallet, reason: `RPC illisible (tentative ${attempt})` });
-        await sleep(5_000);
-        continue;
-      }
-      if (balance <= SWEEP_FEE_LAMPORTS) break;
-      try {
-        const amount = balance - SWEEP_FEE_LAMPORTS;
-        const tx = new Transaction({
-          feePayer: payer.publicKey,
-          recentBlockhash: (await connection.getLatestBlockhash("confirmed")).blockhash,
-        }).add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: recovery, lamports: amount }));
-        tx.partialSign(payer);
-        const sig = await connection.sendRawTransaction(tx.serialize(), {
-          skipPreflight: false,
-          maxRetries: 5,
-        });
-        await confirmSignature(connection, sig, { timeoutMs: 60_000 });
-        result.sweptLamports += amount;
-        result.signature = sig;
-        balance = await readBalance();
-      } catch (error) {
-        report("recovery", "BLOCKED", { wallet, reason: `tentative ${attempt} : ${safeError(error)}` });
-        await sleep(5_000);
-        balance = await readBalance();
-      }
-    }
-
-    result.remainingLamports = balance;
-    result.recovered = balance !== null && balance <= SWEEP_FEE_LAMPORTS;
-    if (result.recovered) {
+    } else {
       report("recovery", "PASS", {
         wallet,
         reason,
-        recovery: recovery.toBase58(),
         sweptLamports: result.sweptLamports,
         signature: result.signature,
-        finalBalanceLamports: balance,
-      });
-      wipeKeypair(payerRef);
-    } else {
-      report("recovery", "BLOCKED", {
-        wallet,
-        reason: abandonCleanup
-          ? "balayage abandonné explicitement par un second signal"
-          : `reliquat non récupéré après ${SWEEP_MAX_ATTEMPTS} tentatives — fonds inaccessibles après sortie`,
-        finalBalanceLamports: balance,
+        finalBalanceLamports: result.remainingLamports,
       });
     }
+    cleanupDone = true;
+    cleanupResult = result;
     return result;
   };
 
@@ -802,7 +780,7 @@ async function main(): Promise<void> {
     reported.add(STEP_HISTORIQUE);
 
     // ---------- Arrêt propre : recovery AVANT destruction de la keypair ----------
-    const cleanup = await recoverAndWipe("succès des 7 étapes");
+    const cleanup = await finalizeCleanup("succès des 7 étapes");
     const stepsPass =
       ALL_STEPS.every((step) => reported.has(step)) &&
       verifyResponse.status === 200 &&
@@ -812,7 +790,9 @@ async function main(): Promise<void> {
         tmpDir: tmpDir ?? undefined,
         cleanup,
         reason: !cleanup.recovered
-          ? "reliquat non récupéré : keypair effacée à la sortie, solde restant inaccessible"
+          ? cleanup.abandoned
+            ? "reliquat abandonné explicitement (double signal confirmé) : solde restant inaccessible"
+            : "reliquat non récupéré"
           : "une étape n'est pas en PASS",
       });
       process.exitCode = 1;
@@ -821,8 +801,10 @@ async function main(): Promise<void> {
     report("overall", "PASS", { signature, poolId: poolId.toBase58(), slot, cleanup });
     if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   } catch (error) {
-    // Recovery tentée AVANT tout rapport final de sortie, sur tous les chemins d'échec.
-    const cleanup = funded || payerRef ? await recoverAndWipe("échec du protocole").catch(() => cleanupResult) : cleanupResult;
+    // Recovery AVANT tout rapport final : maintient le processus en vie (retries
+    // périodiques, keypair conservée) tant que le reliquat n'est ni récupéré ni
+    // explicitement abandonné par double signal confirmé.
+    const cleanup = funded || payerRef ? await finalizeCleanup("échec du protocole").catch(() => cleanupResult) : cleanupResult;
     if (error instanceof StepFailure) {
       if (!reported.has(error.step)) {
         report(error.step, error.status, error.detail);
@@ -837,13 +819,17 @@ async function main(): Promise<void> {
     report("overall", "FAIL", { tmpDir: tmpDir ?? undefined, cleanup });
     process.exitCode = 1;
   } finally {
+    // Filet de sécurité AVANT le retrait des handlers : si un chemin a contourné
+    // catch/succès, recovery complète (avec maintien en vie) d'abord.
+    if (!cleanupDone && payerRef) {
+      await finalizeCleanup("filet de sortie").catch(() => undefined);
+    }
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
-    // Filet de sécurité : si un chemin a contourné catch/succès, recovery d'abord.
-    if (!cleanupDone && payerRef) {
-      await recoverAndWipe("filet de sortie").catch(() => undefined);
-    }
-    wipeKeypair(payerRef);
+    // JAMAIS d'effacement inconditionnel de la keypair payer ici : elle n'est
+    // effacée qu'intérieur de recoverEphemeralFunds, après récupération confirmée
+    // du solde ou abandon explicitement confirmé. La keypair du mint, elle, ne
+    // détient aucun fonds (compte mint, rente verrouillée) : effacement sûr.
     wipeKeypair(mintRef);
     await rm(FUNDING_WALLET_FILE, { force: true }).catch(() => undefined);
     process.chdir(repoCwd);
