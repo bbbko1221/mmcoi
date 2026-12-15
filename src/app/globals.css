@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-canvas: #060911;
+  --color-surface: #0e1422;
+  --color-surface-2: #141c2e;
+  --color-line: #22304a;
+  --color-ink: #e8eef9;
+  --color-muted: #93a4c0;
+  --color-accent: #5eead4;
+  --color-accent-strong: #2dd4bf;
+  --color-danger: #fb7185;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  background:
+    radial-gradient(1100px 600px at 12% -8%, rgba(45, 212, 191, 0.12), transparent 60%),
+    radial-gradient(900px 500px at 92% 4%, rgba(99, 102, 241, 0.1), transparent 62%),
+    var(--color-canvas);
+  color: var(--color-ink);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+::selection {
+  background: rgba(94, 234, 212, 0.25);
+}
+
+.card-surface {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 60%), var(--color-surface);
+  border: 1px solid var(--color-line);
+}
+
+.field-base {
+  width: 100%;
+  border-radius: 0.6rem;
+  border: 1px solid var(--color-line);
+  background: rgba(6, 9, 17, 0.6);
+  padding: 0.6rem 0.75rem;
+  color: var(--color-ink);
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.field-base:focus {
+  border-color: var(--color-accent-strong);
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.12);
+}
+
+.field-base::placeholder {
+  color: #64748b;
+}
+
+.btn-primary {
+  background: var(--color-accent);
+  color: #04201c;
+  font-weight: 700;
+  border-radius: 0.6rem;
+  padding: 0.7rem 1rem;
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+
+.btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-ghost {
+  border: 1px solid var(--color-line);
+  border-radius: 0.6rem;
+  padding: 0.55rem 0.9rem;
+  color: var(--color-ink);
+  background: transparent;
+}
+
+.btn-ghost:hover {
+  border-color: var(--color-accent-strong);
+}

@@ -1,0 +1,21 @@
+node_modules/
+.next/
+out/
+build/
+*.tsbuildinfo
+next-env.d.ts
+
+# Environnement local (ne jamais committer)
+.env
+.env.local
+.env.*.local
+
+# Données personnelles locales
+data/
+.data/
+
+# Captures et artefacts d'analyse
+target-capture/
+
+.DS_Store
+npm-debug.log*

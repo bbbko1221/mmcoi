@@ -1,0 +1,139 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+export type LocalToken = Record<string, unknown> & { tokenAddress?: string; txId?: string; wallet?: string };
+export type LocalPool = Record<string, unknown> & { txId?: string; wallet?: string };
+export type LocalData = { createdTokens: LocalToken[]; createdPools: LocalPool[] };
+export type EntryKind = "tokens" | "pools";
+export type Watchlist = { accounts: string[] };
+
+const DIR = path.join(process.cwd(), "data");
+const FILE = path.join(DIR, "tokens.json");
+const WATCH_FILE = path.join(DIR, "watchlist.json");
+const MAX_ENTRIES = 1000;
+
+// Sérialise les lectures/écritures dans un même processus Next.
+let queue: Promise<unknown> = Promise.resolve();
+function serialize<T>(task: () => Promise<T>): Promise<T> {
+  const result = queue.then(task, task);
+  queue = result.catch(() => undefined);
+  return result;
+}
+
+function empty(): LocalData {
+  return { createdTokens: [], createdPools: [] };
+}
+
+function asEntries(value: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item))
+    .slice(-MAX_ENTRIES);
+}
+
+/**
+ * Lit ./data/tokens.json.
+ * - fichier absent → structure vide
+ * - JSON invalide → erreur explicite (on ne masque pas une corruption par un écrasement)
+ */
+export async function readLocalData(): Promise<LocalData> {
+  let raw: string;
+  try {
+    raw = await readFile(FILE, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty();
+    throw error;
+  }
+  if (!raw.trim()) return empty();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(`Fichier ${FILE} illisible (JSON invalide). Corrigez-le ou déplacez-le avant de continuer.`);
+  }
+  const data = parsed as Partial<LocalData>;
+  return { createdTokens: asEntries(data.createdTokens), createdPools: asEntries(data.createdPools) };
+}
+
+async function writeAtomic(data: LocalData): Promise<void> {
+  const { randomUUID } = await import("node:crypto");
+  await mkdir(DIR, { recursive: true });
+  const tmp = `${FILE}.${randomUUID()}.tmp`;
+  await writeFile(tmp, JSON.stringify(data, null, 2), "utf8");
+  await rename(tmp, FILE);
+}
+
+/** Ajoute une entrée sans jamais réécrire l'historique existant (lecture puis ajout côté serveur). */
+export async function appendLocalData(kind: EntryKind, entry: Record<string, unknown>): Promise<LocalData> {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error("Entrée invalide.");
+  }
+  if (Buffer.byteLength(JSON.stringify(entry), "utf8") > 8 * 1024) {
+    throw new Error("Entrée trop volumineuse.");
+  }
+  return serialize(async () => {
+    const current = await readLocalData();
+    const key = String(kind === "tokens" ? entry.tokenAddress ?? entry.txId ?? "" : entry.txId ?? "");
+    const list = kind === "tokens" ? current.createdTokens : current.createdPools;
+    if (key && list.some((item) => String(kind === "tokens" ? item.tokenAddress ?? item.txId ?? "" : item.txId ?? "") === key)) {
+      return current; // idempotent : un retry ne duplique pas l'historique
+    }
+    if (kind === "tokens") {
+      current.createdTokens = [...list as typeof current.createdTokens, entry as LocalToken].slice(-MAX_ENTRIES);
+    } else {
+      current.createdPools = [...list as typeof current.createdPools, entry as LocalPool].slice(-MAX_ENTRIES);
+    }
+    await writeAtomic(current);
+    return current;
+  });
+}
+
+export async function readWatchlist(): Promise<Watchlist> {
+  try {
+    const raw = await readFile(WATCH_FILE, "utf8");
+    const parsed = JSON.parse(raw) as Partial<Watchlist>;
+    return {
+      accounts: Array.isArray(parsed.accounts)
+        ? parsed.accounts.filter((item): item is string => typeof item === "string").slice(0, 100)
+        : [],
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { accounts: [] };
+    throw error;
+  }
+}
+
+export async function saveWatchlist(accounts: string[]): Promise<Watchlist> {
+  if (!Array.isArray(accounts)) throw new Error("Liste invalide.");
+  const clean = [...new Set(
+    accounts
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim().replace(/^@/, ""))
+      .filter((item) => /^[A-Za-z0-9_]{1,15}$/.test(item)),
+  )].slice(0, 100);
+  return serialize(async () => {
+    await mkdir(DIR, { recursive: true });
+    const { randomUUID } = await import("node:crypto");
+    const tmp = `${WATCH_FILE}.${randomUUID()}.tmp`;
+    await writeFile(tmp, JSON.stringify({ accounts: clean }, null, 2), "utf8");
+    await rename(tmp, WATCH_FILE);
+    return { accounts: clean };
+  });
+}
+
+/** Supprime une entrée d'historique par clé (tokenAddress ou txId). */
+export async function removeLocalData(kind: EntryKind, key: string): Promise<LocalData> {
+  if (!key) throw new Error("Clé manquante.");
+  return serialize(async () => {
+    const current = await readLocalData();
+    if (kind === "tokens") {
+      current.createdTokens = current.createdTokens.filter(
+        (item) => String(item.tokenAddress ?? item.txId ?? "") !== key,
+      );
+    } else {
+      current.createdPools = current.createdPools.filter((item) => String(item.txId ?? "") !== key);
+    }
+    await writeAtomic(current);
+    return current;
+  });
+}
