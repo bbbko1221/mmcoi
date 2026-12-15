@@ -155,6 +155,27 @@ export function base58Decode(input: string): Uint8Array {
   return out;
 }
 
+/**
+ * Identité du message sérialisé (`Transaction.serializeMessage()`) avant/après
+ * signature wallet : compare INTÉGRALEMENT les octets du message (en-tête,
+ * comptes et permissions encodées, `recentBlockhash`, instructions) — les
+ * signatures ne sont pas incluses dans `serializeMessage()`, ce qui est
+ * exactement ce que le contrôle post-signature doit garantir.
+ */
+export function assertTransactionMessageUnchanged(
+  validatedMessage: Uint8Array,
+  signedMessage: Uint8Array,
+): void {
+  if (validatedMessage.length !== signedMessage.length) {
+    throw new Error("Transaction refusée : le message signé diffère du message validé.");
+  }
+  for (let i = 0; i < validatedMessage.length; i += 1) {
+    if (validatedMessage[i] !== signedMessage[i]) {
+      throw new Error("Transaction refusée : le message signé diffère du message validé.");
+    }
+  }
+}
+
 function compareBase58(a: string, b: string): number {
   const ba = base58Decode(a);
   const bb = base58Decode(b);

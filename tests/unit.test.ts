@@ -10,6 +10,7 @@ import { createWalletSession } from "../src/lib/walletSession";
 import { confirmSignature, signatureFailureStatus } from "../src/lib/confirmSignature";
 import {
   assertPreparedTransaction,
+  assertTransactionMessageUnchanged,
   base58Decode as base58DecodePadded,
   base58DecodeBytes,
   base58Encode,
@@ -251,6 +252,36 @@ test("confirmSignature : retry borné sur 429 puis succès", async () => {
   });
   assert.equal(calls, 3);
   assert.equal(status.confirmationStatus, "confirmed");
+});
+
+test("message post-signature : seul le recentBlockhash modifié est détecté et refusé", async () => {
+  const { Transaction: Tx, SystemProgram, Keypair } = await import("@solana/web3.js");
+  const payer = Keypair.generate();
+  const dest = Keypair.generate().publicKey;
+  const blockhashA = Keypair.generate().publicKey.toBase58();
+  const blockhashB = Keypair.generate().publicKey.toBase58();
+  const mkTx = (recentBlockhash: string) => {
+    const tx = new Tx({ feePayer: payer.publicKey, recentBlockhash });
+    tx.add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: dest, lamports: 1_234 }));
+    return tx;
+  };
+
+  const validatedMessage = mkTx(blockhashA).serializeMessage();
+
+  // Wallet simulé qui ne modifie RIEN : accepté.
+  assert.doesNotThrow(() =>
+    assertTransactionMessageUnchanged(validatedMessage, mkTx(blockhashA).serializeMessage()),
+  );
+  // Wallet simulé qui ne modifie QUE le recentBlockhash : refusé.
+  assert.throws(
+    () => assertTransactionMessageUnchanged(validatedMessage, mkTx(blockhashB).serializeMessage()),
+    /message signé diffère/,
+  );
+  // Longueurs différentes : refusé aussi.
+  assert.throws(
+    () => assertTransactionMessageUnchanged(validatedMessage, new Uint8Array(0)),
+    /message signé diffère/,
+  );
 });
 
 test("signatureFailureStatus : rejet on-chain = failed, timeout/RPC = unknown", () => {

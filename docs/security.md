@@ -60,8 +60,10 @@ Le parcours est chaîné sans point de passage non contrôlé :
    frais de la configuration réellement préparée).
 3. **Simulation** obligatoire (`simulateTransaction`) avant signature.
 4. **Signature wallet**, puis **revalidation post-signature** : la transaction
-   sortante est revérifiée contre le même contrat et comparée (programme,
-   comptes, données, métadonnées) à la version validée/simulée ; la signature
+   sortante est revérifiée contre le même contrat, comparée champ par champ
+   (programme, comptes, données, métadonnées) à la version validée/simulée, et
+   son message sérialisé (`serializeMessage()`, `recentBlockhash` inclus,
+   signatures exclues) doit être **identique octet pour octet** ; la signature
    du payeur est exigée. Toute modification entre validation et envoi est refusée.
 5. **Envoi** puis historique `submitted` dès la signature de transaction connue.
 6. **Confirmation** par polling : succès → `confirmed` (avec slot) ; rejet

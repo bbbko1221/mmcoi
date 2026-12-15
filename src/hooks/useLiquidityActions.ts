@@ -8,6 +8,7 @@ import { RAYDIUM_CPMM_PROGRAM_ID, WSOL_MINT } from "@/lib/constants";
 import { confirmSignature, signatureFailureStatus } from "@/lib/confirmSignature";
 import {
   assertPreparedTransaction,
+  assertTransactionMessageUnchanged,
   buildPoolConfirmMessage,
   validatePoolAmounts,
   type ExpectedPool,
@@ -126,6 +127,9 @@ export function useLiquidityActions(
           assertPreparedTransaction(validatedLike, wallet.address as string, expected);
           const simulation = await simulateTransaction(connection, transaction);
           if (!simulation.ok) throw new Error(formatSimulation(simulation));
+          // Message sérialisé complet (recentBlockhash inclus, signatures exclues)
+          // de la version validée et simulée, comparé après signature ci-dessous.
+          const validatedMessage = transaction.serializeMessage();
           const signed = await wallet.signTransaction(transaction);
           // Défense en profondeur : la transaction SORTANT du wallet est revalidée
           // contre le contrat complet et comparée octet pour octet (hors signatures)
@@ -136,6 +140,9 @@ export function useLiquidityActions(
           if (snapshotOf(signedLike) !== snapshotOf(validatedLike)) {
             throw new Error("Transaction refusée : la transaction signée diffère de la transaction validée.");
           }
+          // Comparaison intégrale des messages sérialisés : couvre aussi le
+          // recentBlockhash (absent du snapshot), le payeur et l'encodage complet.
+          assertTransactionMessageUnchanged(validatedMessage, signed.serializeMessage());
           const payerSignature = signed.signatures.find((entry) =>
             entry.publicKey.equals(walletPub),
           )?.signature;
