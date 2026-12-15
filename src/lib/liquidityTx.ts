@@ -180,6 +180,33 @@ export function assertPreparedTransaction(
   const isKnownSource = (key: string) =>
     key === expected?.ataA || key === expected?.ataB || created.has(key);
 
+  // Mint associé à chaque compte créé dans la tx (via InitializeAccount : [compte, mint, autorité]).
+  const createdMint = new Map<string, string>();
+  if (expected) {
+    for (const instruction of transaction.instructions) {
+      if (
+        instruction.programId === TOKEN_PROGRAM_ID_BASE58 &&
+        instruction.data[0] === 1 &&
+        instruction.keys[0] &&
+        instruction.keys[1]
+      ) {
+        createdMint.set(instruction.keys[0], instruction.keys[1]);
+      }
+    }
+  }
+
+  /** Montants acceptés pour une source donnée, dérivés du mint vérifié (pas de défaut amountB). */
+  function allowedAmountsFor(source: string, verifiedMint?: string): bigint[] {
+    if (!expected) return [];
+    if (source === expected.ataA) return [expected.amountA];
+    if (source === expected.ataB) return [expected.amountB];
+    const mint = verifiedMint ?? createdMint.get(source);
+    if (mint === expected.mintA) return [expected.amountA];
+    if (mint === expected.mintB) return [expected.amountB];
+    if (mint) throw new Error("Transaction refusée : mint de la source créé inattendu.");
+    return [expected.amountA, expected.amountB];
+  }
+
   for (const instruction of transaction.instructions) {
     if (instruction.programId === TOKEN_PROGRAM_ID_BASE58) {
       if (!expected) {
@@ -196,8 +223,8 @@ export function assertPreparedTransaction(
           throw new Error("Transaction refusée : transfert token vers une destination inattendue.");
         }
         const amount = readU64(instruction.data, 1);
-        const wanted = source === expected.ataA ? expected.amountA : expected.amountB;
-        if (amount !== wanted) {
+        // Montant dérivé du mint de la source (ATA connue ou InitializeAccount de la tx).
+        if (!allowedAmountsFor(source).includes(amount)) {
           throw new Error("Transaction refusée : montant du transfert token inattendu.");
         }
       } else if (disc === 12) {
@@ -221,7 +248,9 @@ export function assertPreparedTransaction(
           throw new Error("Transaction refusée : mint du transfert vérifié inattendu.");
         }
         const amount = readU64(instruction.data, 1);
-        const wanted = source === expected.ataA ? expected.amountA : expected.amountB;
+        // Montant associé au mint VÉRIFIÉ de l'instruction (pas à la source seule) :
+        // une source créée pour mintA avec un montant de mintB est refusée.
+        const wanted = mint === expected.mintA ? expected.amountA : expected.amountB;
         if (amount !== wanted) {
           throw new Error("Transaction refusée : montant du transfert token inattendu.");
         }

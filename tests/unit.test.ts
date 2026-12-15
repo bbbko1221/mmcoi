@@ -435,6 +435,60 @@ test("CreateAccount officiel : lamports@4, space@12, owner@20..52", () => {
   }
 });
 
+test("source créée dans la tx : le montant suit le mint vérifié, pas un défaut amountB", () => {
+  const base = {
+    feePayer: WALLET_A,
+    instructions: [
+      {
+        programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+        keys: [MINT_A, "So11111111111111111111111111111111111111112", VAULT],
+        data: new Uint8Array([1, 2, 3]),
+      },
+      {
+        programId: "11111111111111111111111111111111",
+        keys: [WALLET_A, CREATED],
+        data: createAccountData(2_039_280n, 165n, TOKEN_PROGRAM),
+      },
+      {
+        programId: TOKEN_PROGRAM,
+        keys: [CREATED, MINT_A, WALLET_A],
+        data: new Uint8Array([1]),
+      },
+    ],
+  };
+
+  const checkedWith = (amount: bigint) => ({
+    ...base,
+    instructions: [
+      ...base.instructions,
+      {
+        programId: TOKEN_PROGRAM,
+        keys: [CREATED, MINT_A, VAULT, WALLET_A],
+        data: new Uint8Array([12, ...u64Bytes(amount), 9]),
+      },
+    ],
+  });
+
+  // Mint A + montant A : accepté.
+  assert.doesNotThrow(() => assertPreparedTransaction(checkedWith(1_000_000n), WALLET_A, expectedPool));
+  // Mint A + montant B : refusé (ancien comportement : accepté par défaut amountB).
+  assert.throws(() => assertPreparedTransaction(checkedWith(100_000_000n), WALLET_A, expectedPool), /montant/);
+
+  const plainWith = (amount: bigint) => ({
+    ...base,
+    instructions: [
+      ...base.instructions,
+      {
+        programId: TOKEN_PROGRAM,
+        keys: [CREATED, VAULT, WALLET_A],
+        data: new Uint8Array([3, ...u64Bytes(amount)]),
+      },
+    ],
+  });
+  assert.doesNotThrow(() => assertPreparedTransaction(plainWith(1_000_000n), WALLET_A, expectedPool));
+  assert.throws(() => assertPreparedTransaction(plainWith(100_000_000n), WALLET_A, expectedPool), /montant/);
+});
+
 test("readJsonBounded : borne appliquée avant parsing", async () => {
   const tooBig = new Request("http://127.0.0.1/api/test", {
     method: "POST",
