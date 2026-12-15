@@ -326,7 +326,10 @@ export function assertPreparedTransaction(
       [8, 1],
     ] as const) {
       const key = cpmm[0].keys[offset];
-      if (!key) continue;
+      // Comptes utilisateur obligatoires de l'instruction initialize : absence = refus, jamais un passage silencieux.
+      if (!key) {
+        throw new Error(`Transaction refusée : compte utilisateur du pool manquant (position ${offset}).`);
+      }
       const mint = sorted[vaultIdx];
       const ata = expectedVaults[vaultIdx];
       if (key !== ata && createdMint.get(key) !== mint) {

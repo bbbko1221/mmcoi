@@ -753,6 +753,20 @@ test("fixture SDK réelle Raydium : transaction figée acceptée, falsification 
   assert.throws(() => assertPreparedTransaction(tampered, fixture.owner, expected), /montants de création/);
 });
 
+test("comptes utilisateur CPMM obligatoires : positions 7 et 8 refusées si absentes", () => {
+  const missing8 = poolTx(VAULT, 1_000_000n);
+  missing8.instructions[0].keys = missing8.instructions[0].keys.slice(0, 8);
+  assert.throws(() => assertPreparedTransaction(missing8, WALLET_A, expectedPool), /compte utilisateur du pool manquant \(position 8\)/);
+
+  const missing7 = poolTx(VAULT, 1_000_000n);
+  (missing7.instructions[0].keys as Array<string | undefined>)[7] = undefined;
+  assert.throws(() => assertPreparedTransaction(missing7, WALLET_A, expectedPool), /compte utilisateur du pool manquant \(position 7\)/);
+
+  const wrongVault = poolTx(VAULT, 1_000_000n);
+  wrongVault.instructions[0].keys[8] = ATTACKER;
+  assert.throws(() => assertPreparedTransaction(wrongVault, WALLET_A, expectedPool), /compte utilisateur du pool inattendu/);
+});
+
 test("readJsonBounded : borne appliquée avant parsing", async () => {
   const tooBig = new Request("http://127.0.0.1/api/test", {
     method: "POST",
