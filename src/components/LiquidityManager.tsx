@@ -20,6 +20,7 @@ export function LiquidityManager() {
   const actions = useLiquidityActions(
     { address: wallet.address, signTransaction: wallet.signTransaction },
     userData.appendPool,
+    userData.updatePool,
   );
 
   return (

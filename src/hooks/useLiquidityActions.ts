@@ -4,12 +4,13 @@ import { useCallback, useRef, useState } from "react";
 import type { Transaction } from "@solana/web3.js";
 
 import { rpcEndpoint } from "@/lib/clientRpc";
-import { WSOL_MINT } from "@/lib/constants";
+import { RAYDIUM_CPMM_PROGRAM_ID, WSOL_MINT } from "@/lib/constants";
 import { confirmSignature } from "@/lib/confirmSignature";
 import {
   assertPreparedTransaction,
   buildPoolConfirmMessage,
   validatePoolAmounts,
+  type ExpectedPool,
 } from "@/lib/liquidityTx";
 import { formatSimulation, simulateTransaction } from "@/lib/simulate";
 
@@ -28,9 +29,18 @@ export type CreatePoolInput = {
 };
 
 const WSOL = WSOL_MINT;
+const CPMM_PROGRAM = RAYDIUM_CPMM_PROGRAM_ID;
+const POOL_FEE_ACCOUNT = "DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8";
 
-/** Orchestration des actions de liquidité : préparation, simulation, signature, confirmation, historique. */
-export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Record<string, unknown>) => Promise<void>) {
+/**
+ * Orchestration liquidité : préparation serveur d'abord, confirmation sur les frais
+ * réellement préparés, puis simulation, signature, envoi et historique (submitted → confirmed).
+ */
+export function useLiquidityActions(
+  wallet: WalletLike,
+  appendPool: (entry: Record<string, unknown>) => Promise<void>,
+  updatePool: (key: string, patch: Record<string, unknown>) => Promise<void>,
+) {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -40,43 +50,32 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
   const createPool = useCallback(
     async (input: CreatePoolInput) => {
       if (busyRef.current) return;
-      setNotice(null);
-      if (!wallet.address) {
-        setNotice({ tone: "error", text: "Connectez votre wallet." });
-        return;
-      }
-      let mintPub: InstanceType<typeof import("@solana/web3.js").PublicKey>;
-      try {
-        const { PublicKey } = await import("@solana/web3.js");
-        mintPub = new PublicKey(input.mintA.trim());
-      } catch {
-        setNotice({ tone: "error", text: "Adresse du mint A invalide." });
-        return;
-      }
-      const amountProblem = validatePoolAmounts(input.amountA, input.amountB);
-      if (amountProblem) {
-        setNotice({ tone: "error", text: amountProblem });
-        return;
-      }
-
-      if (
-        !window.confirm(
-          buildPoolConfirmMessage({
-            mintA: mintPub.toBase58(),
-            amountA: input.amountA,
-            amountB: input.amountB,
-            createFeeLamports: input.poolFeeLamports,
-          }),
-        )
-      ) {
-        return;
-      }
-
       busyRef.current = true;
       setBusy(true);
+      setNotice(null);
       try {
+        if (!wallet.address) {
+          setNotice({ tone: "error", text: "Connectez votre wallet." });
+          return;
+        }
+
         const { Connection, PublicKey, Transaction } = await import("@solana/web3.js");
         const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
+        const walletPub = new PublicKey(wallet.address);
+
+        let mintPub: InstanceType<typeof PublicKey>;
+        try {
+          mintPub = new PublicKey(input.mintA.trim());
+        } catch {
+          setNotice({ tone: "error", text: "Adresse du mint A invalide." });
+          return;
+        }
+        const amountProblem = validatePoolAmounts(input.amountA, input.amountB);
+        if (amountProblem) {
+          setNotice({ tone: "error", text: amountProblem });
+          return;
+        }
+
         const connection = new Connection(rpcEndpoint(), "confirmed");
         const request = {
           wallet: wallet.address,
@@ -86,19 +85,20 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
           amountB: input.amountB.trim(),
         };
 
-        const expectedPool = {
+        const baseExpected: ExpectedPool = {
           mintA: mintPub.toBase58(),
           mintB: WSOL,
           amountA: BigInt(request.amountA),
           amountB: BigInt(request.amountB),
-          ataA: getAssociatedTokenAddressSync(mintPub, new PublicKey(wallet.address as string)).toBase58(),
-          ataB: getAssociatedTokenAddressSync(new PublicKey(WSOL), new PublicKey(wallet.address as string)).toBase58(),
+          ataA: getAssociatedTokenAddressSync(mintPub, walletPub).toBase58(),
+          ataB: getAssociatedTokenAddressSync(new PublicKey(WSOL), walletPub).toBase58(),
         };
 
         const send = async (
           encoded: string,
-          expected?: typeof expectedPool,
+          expected?: ExpectedPool,
           onSent?: (signature: string) => Promise<void>,
+          onConfirmed?: (signature: string, slot: number) => Promise<void>,
         ): Promise<string> => {
           const transaction = Transaction.from(Buffer.from(encoded, "base64"));
           assertPreparedTransaction(
@@ -108,6 +108,7 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
                 programId: i.programId.toBase58(),
                 keys: i.keys.map((k) => k.pubkey.toBase58()),
                 data: new Uint8Array(i.data),
+                metas: i.keys.map((k) => ({ isSigner: k.isSigner, isWritable: k.isWritable })),
               })),
             },
             wallet.address as string,
@@ -117,12 +118,13 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
           if (!simulation.ok) throw new Error(formatSimulation(simulation));
           const signed = await wallet.signTransaction(transaction);
           const sig = await connection.sendRawTransaction(signed.serialize(), { maxRetries: 5 });
-          // Trace locale dès l'envoi : un timeout de confirmation ne perd plus la preuve.
           if (onSent) await onSent(sig).catch(() => undefined);
-          await confirmSignature(connection, sig);
+          const status = await confirmSignature(connection, sig);
+          if (onConfirmed) await onConfirmed(sig, status.slot).catch(() => undefined);
           return sig;
         };
 
+        // 1) Préparation AVANT toute confirmation : les frais affichés sont ceux de la tx réelle.
         let response = await fetch("/api/pools/raydium/prepare", {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -132,7 +134,7 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
 
         if (payload?.needsAta && typeof payload.setupTransaction === "string") {
           setNotice({ tone: "info", text: "Création du compte token (ATA)…" });
-          await send(payload.setupTransaction);
+          await send(payload.setupTransaction, { ...baseExpected, kind: "setup" });
           response = await fetch("/api/pools/raydium/prepare", {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -141,27 +143,104 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
           payload = await response.json();
         }
 
-        if (!response.ok || !Array.isArray(payload.transactions)) {
+        if (!response.ok || !Array.isArray(payload.transactions) || payload.transactions.length === 0) {
           throw new Error(payload.error ?? "Préparation impossible.");
         }
-        if (typeof payload.createPoolFee === "string") {
-          setPoolFeeLamports(Number(payload.createPoolFee) || 0);
+        const actualFee =
+          typeof payload.createPoolFee === "string" && Number(payload.createPoolFee) > 0
+            ? Number(payload.createPoolFee)
+            : input.poolFeeLamports;
+        setPoolFeeLamports(actualFee);
+
+        // Comptes CPMM attendus (PDA) calculés localement à partir de la config réellement utilisée.
+        const programPub = new PublicKey(CPMM_PROGRAM);
+        const sortedMints = [mintPub, new PublicKey(WSOL)].sort((a, b) => {
+          const ba = a.toBuffer();
+          const bb = b.toBuffer();
+          for (let i = 0; i < 32; i += 1) {
+            const diff = ba[i] - bb[i];
+            if (diff !== 0) return diff;
+          }
+          return 0;
+        });
+        const configPub = payload.feeConfigId ? new PublicKey(String(payload.feeConfigId)) : null;
+        const findPda = (seeds: (Uint8Array | string)[]) =>
+          PublicKey.findProgramAddressSync(
+            seeds.map((seed) => (typeof seed === "string" ? Buffer.from(seed, "utf8") : Buffer.from(seed))),
+            programPub,
+          )[0];
+        const authority = findPda(["vault_and_lp_mint_auth_seed"]);
+        const poolId =
+          configPub != null
+            ? findPda([
+                Buffer.from("pool", "utf8"),
+                configPub.toBuffer(),
+                sortedMints[0].toBuffer(),
+                sortedMints[1].toBuffer(),
+              ])
+            : null;
+        const lpMint = poolId ? findPda([Buffer.from("pool_lp_mint", "utf8"), poolId.toBuffer()]) : null;
+        const vaultOf = (mint: InstanceType<typeof PublicKey>) =>
+          poolId ? findPda([Buffer.from("pool_vault", "utf8"), poolId.toBuffer(), mint.toBuffer()]) : null;
+        const observationId = poolId ? findPda([Buffer.from("observation", "utf8"), poolId.toBuffer()]) : null;
+
+        const expectedPool: ExpectedPool = {
+          ...baseExpected,
+          kind: "pool",
+          ...(configPub ? { configId: configPub.toBase58() } : {}),
+          ...(authority ? { authority: authority.toBase58() } : {}),
+          ...(poolId ? { poolId: poolId.toBase58() } : {}),
+          ...(lpMint ? { lpMint: lpMint.toBase58() } : {}),
+          ...(vaultOf(sortedMints[0]) ? { vaultA: vaultOf(sortedMints[0])!.toBase58() } : {}),
+          ...(vaultOf(sortedMints[1]) ? { vaultB: vaultOf(sortedMints[1])!.toBase58() } : {}),
+          ...(observationId ? { observationId: observationId.toBase58() } : {}),
+          ...(lpMint
+            ? { userLpAccount: getAssociatedTokenAddressSync(lpMint, walletPub).toBase58() }
+            : {}),
+          poolFeeAccount: POOL_FEE_ACCOUNT,
+        };
+
+        // 2) Confirmation sur les coûts réellement préparés.
+        if (
+          !window.confirm(
+            buildPoolConfirmMessage({
+              mintA: mintPub.toBase58(),
+              amountA: input.amountA,
+              amountB: input.amountB,
+              createFeeLamports: actualFee,
+            }) + "\n\nHors frais réseau Solana.",
+          )
+        ) {
+          return;
         }
 
+        // 3) Signature et envoi, historique dès l'envoi puis confirmé.
         const sent: string[] = [];
         for (const encoded of payload.transactions as string[]) {
           sent.push(
-            await send(encoded, expectedPool, async (sig) => {
-              await appendPool({
-                txId: sig,
-                dex: "raydium-cpmm",
-                mintA: mintPub.toBase58(),
-                mintB: WSOL,
-                amountA: input.amountA,
-                amountB: input.amountB,
-                createdAt: new Date().toISOString(),
-              });
-            }),
+            await send(
+              encoded,
+              expectedPool,
+              async (sig) => {
+                await appendPool({
+                  txId: sig,
+                  dex: "raydium-cpmm",
+                  mintA: mintPub.toBase58(),
+                  mintB: WSOL,
+                  amountA: input.amountA,
+                  amountB: input.amountB,
+                  status: "submitted",
+                  createdAt: new Date().toISOString(),
+                });
+              },
+              async (sig, slot) => {
+                await updatePool(sig, {
+                  status: "confirmed",
+                  confirmedAt: new Date().toISOString(),
+                  slot,
+                });
+              },
+            ),
           );
         }
 
@@ -169,18 +248,23 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
         setSignature(primary);
         setNotice({ tone: "success", text: `Pool Raydium CPMM créé · ${sent.length} transaction(s).` });
         try {
-          await appendPool({
-            txId: primary,
-            dex: "raydium-cpmm",
-            mintA: mintPub.toBase58(),
-            mintB: WSOL,
-            amountA: input.amountA,
-            amountB: input.amountB,
-            signatures: sent,
-            createdAt: new Date().toISOString(),
-          });
+          await updatePool(primary, { signatures: sent, status: "confirmed" });
         } catch {
-          setNotice({ tone: "error", text: `Pool créé (${primary}), historique local non écrit.` });
+          try {
+            await appendPool({
+              txId: primary,
+              dex: "raydium-cpmm",
+              mintA: mintPub.toBase58(),
+              mintB: WSOL,
+              amountA: input.amountA,
+              amountB: input.amountB,
+              signatures: sent,
+              status: "confirmed",
+              createdAt: new Date().toISOString(),
+            });
+          } catch {
+            setNotice({ tone: "error", text: `Pool créé (${primary}), historique local non écrit.` });
+          }
         }
       } catch (error) {
         setNotice({
@@ -192,7 +276,7 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
         setBusy(false);
       }
     },
-    [wallet, appendPool],
+    [wallet, appendPool, updatePool],
   );
 
   const verifyAndRecord = useCallback(async () => {
@@ -218,14 +302,23 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
         text: `Pool vérifié · ${(result.programs as string[]).join(", ") || "programme inconnu"}`,
       });
       try {
-        await appendPool({
-          txId: result.signature,
-          dex: "verified",
-          programs: result.programs,
+        await updatePool(result.signature, {
+          status: "confirmed",
           verifiedAt: new Date().toISOString(),
+          programs: result.programs,
         });
       } catch {
-        setNotice({ tone: "error", text: "Pool vérifié, mais l'historique local n'a pas pu être écrit." });
+        try {
+          await appendPool({
+            txId: result.signature,
+            dex: "verified",
+            programs: result.programs,
+            status: "confirmed",
+            verifiedAt: new Date().toISOString(),
+          });
+        } catch {
+          setNotice({ tone: "error", text: "Pool vérifié, mais l'historique local n'a pas pu être écrit." });
+        }
       }
     } catch (error) {
       setNotice({
@@ -236,7 +329,7 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
       busyRef.current = false;
       setBusy(false);
     }
-  }, [wallet, signature, appendPool]);
+  }, [wallet, signature, appendPool, updatePool]);
 
   return {
     busy,
@@ -247,6 +340,7 @@ export function useLiquidityActions(wallet: WalletLike, appendPool: (entry: Reco
     poolFeeLamports,
     setPoolFeeLamports,
     createPool,
+    verifyAndReport: verifyAndRecord,
     verifyAndRecord,
   };
 }

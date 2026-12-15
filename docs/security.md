@@ -29,16 +29,20 @@
 
 - Simulation obligatoire avant signature ; refus si échec.
 - Pour les pools (`assertPreparedTransaction`, formats officiels) : payeur == wallet ;
+  discriminant CPMM `initialize` vérifié ; positions des mints (4/5) et comptes utilisateur
+  (7/8, obligatoires) ; rôles des 20 comptes comparés aux PDA attendus quand fournis
+  (config, autorité, pool, LP mint, coffres, observation, frais) ;
   discriminant System **u32** (CreateAccount : lamports u64 @4, space u64 @12, owner @20..52 ;
   CreateAccountWithSeed : base 32 @4, longueur du seed **u64** @36, seed, puis
   lamports/space/owner décalés — base comparée au compte base de l'instruction et adresse
   dérivée `sha256(base || seed || owner)` comparée au compte créé ;
   Transfer : lamports u64 @4) ; SPL Transfer (u8) `[source, destination, autorité]` et
-  TransferChecked `[source, mint, destination, autorité]` (mint vérifié contre la source) ;
+  TransferChecked `[source, mint, destination, autorité]` (mint vérifié contre la source,
+  autorité == wallet) ; longueurs binaires exactes imposées ; cumuls par mint vérifiés ;
   exactement 1 instruction CPMM contenant les deux mints attendus **et les montants attendus**
   dans sa data (triés par mint), transferts uniquement depuis les ATA attendues (ou un compte
-  créé dans la tx, dont le mint est lu via InitializeAccount) vers les coffres du pool avec le
-  montant associé au mint vérifié. Bornes cumulatives SOL et plafonds ComputeBudget appliqués.
+  créé dans la tx, dont le mint est lu via InitializeAccount) vers le coffre du mint concerné
+  avec le montant associé au mint vérifié. Bornes cumulatives SOL et plafonds ComputeBudget appliqués.
   Limite résiduelle : les autres champs de la data CPMM (hors montants/openTime borné) et le
   compte destinataire des LP ne sont pas décodés champ par champ (la simulation reste appliquée).
 - Clés privées : jamais hors du wallet ; les keypairs de mint sont générées et signent localement.

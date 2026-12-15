@@ -17,6 +17,18 @@ function short(value: string, size = 8): string {
   return value.length > size * 2 ? `${value.slice(0, size)}…${value.slice(-size)}` : value;
 }
 
+function StatusBadge({ status }: { status: unknown }) {
+  const value = typeof status === "string" ? status : "";
+  const styles: Record<string, { label: string; cls: string }> = {
+    submitted: { label: "envoyée", cls: "border-amber-400/40 bg-amber-400/10 text-amber-200" },
+    confirmed: { label: "confirmée", cls: "border-accent/40 bg-accent/10 text-accent" },
+    failed: { label: "échouée", cls: "border-danger/40 bg-danger/10 text-danger" },
+    unknown: { label: "statut inconnu", cls: "border-line text-muted" },
+  };
+  const item = styles[value] ?? { label: "hérité", cls: "border-line text-muted" };
+  return <span className={`rounded border px-1.5 py-0.5 text-[10px] ${item.cls}`}>{item.label}</span>;
+}
+
 export function Portfolio() {
   const wallet = useSolanaWallet();
   const { data, loading, error, all, unassigned, removeToken, removePool, claimToken, claimPool } =
@@ -88,7 +100,8 @@ export function Portfolio() {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold">
-                    {String(token.name ?? "Token")} <span className="font-mono text-accent">${String(token.symbol ?? "")}</span>
+                    {String(token.name ?? "Token")} <span className="font-mono text-accent">${String(token.symbol ?? "")}</span>{" "}
+                    <StatusBadge status={token.status} />
                   </p>
                   <p className="break-all font-mono text-[11px] text-muted">{mint}</p>
                   <p className="mt-1 text-[11px] text-muted">
@@ -166,7 +179,9 @@ export function Portfolio() {
         <div className="mt-3 grid gap-3">
           {data.createdPools.map((pool, index) => (
             <article key={`${String(pool.txId)}-${index}`} className="rounded-xl border border-line bg-canvas/40 p-4">
-              <p className="text-sm font-semibold">{String(pool.dex ?? "pool")}</p>
+              <p className="text-sm font-semibold">
+                {String(pool.dex ?? "pool")} <StatusBadge status={pool.status} />
+              </p>
               <p className="mt-1 text-[11px]">
                 {String(pool.lpLocked) === "true" ? (
                   <span className="rounded bg-accent/15 px-1.5 py-0.5 text-accent">LP verrouillée</span>

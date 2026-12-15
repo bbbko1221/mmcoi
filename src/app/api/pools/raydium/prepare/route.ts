@@ -129,6 +129,17 @@ export async function POST(request: Request) {
     if (decimalsA === null || decimalsB === null) {
       return apiError("Impossible de lire les décimales des mints.", 400, "validation");
     }
+    // Mints classiques uniquement : propriétaire = programme SPL Token, compte mint initialisé.
+    for (const account of accounts.value) {
+      const parsedData = (account?.data as { parsed?: { info?: { isInitialized?: unknown } }; program?: string } | undefined);
+      if (!account || account.owner.toBase58() !== TOKEN_PROGRAM_ID.toBase58() || parsedData?.parsed?.info?.isInitialized !== true) {
+        return apiError(
+          "Mint non pris en charge : seul le programme SPL Token classique est supporté (Token-2022 refusé).",
+          400,
+          "validation",
+        );
+      }
+    }
 
     const { transaction } = await raydium.cpmm.createPool({
       programId: sdk.CREATE_CPMM_POOL_PROGRAM,
@@ -157,6 +168,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       poolConfigIndex: feeConfig.index,
+      feeConfigId: feeConfig.id,
       createPoolFee: feeConfig.createPoolFee,
       transactions,
     });

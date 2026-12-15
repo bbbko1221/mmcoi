@@ -176,12 +176,31 @@ export function TrendingBoard() {
           name: selected.name,
           symbol: selected.symbol,
           isPumpfun: true,
+          status: "submitted",
         });
       } catch {
         historyError = `Token créé (${built.mintAddress}), historique local non écrit.`;
       }
 
-      await confirmSignature(connection, signature);
+      try {
+        const confirmation = await confirmSignature(connection, signature);
+        await userData
+          .updateToken(built.mintAddress, {
+            status: "confirmed",
+            confirmedAt: new Date().toISOString(),
+            slot: confirmation.slot,
+          })
+          .catch(() => undefined);
+      } catch (confirmError) {
+        const message = confirmError instanceof Error ? confirmError.message : "";
+        await userData
+          .updateToken(built.mintAddress, {
+            status: message.startsWith("Transaction rejetée") ? "failed" : "unknown",
+            statusCheckedAt: new Date().toISOString(),
+          })
+          .catch(() => undefined);
+        throw confirmError;
+      }
 
       const noticeText = `Token copié : ${built.mintAddress} · tx ${signature} · min. reçu ${built.tokenAmount} (attendu ${built.expectedTokenAmount}, slippage 1 %)`;
       setSelected(null);

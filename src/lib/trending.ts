@@ -26,36 +26,50 @@ export type TrendingCoin = {
 type Category = "trending" | "top" | "all" | "new";
 
 function num(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+function httpsUrl(value: unknown): string | null {
+  return typeof value === "string" && value.startsWith("https://") && value.length <= 2048 ? value : null;
+}
+
+function capText(value: unknown, max: number): string | undefined {
+  return typeof value === "string" ? value.slice(0, max) : undefined;
 }
 
 function provider(): string {
   return (process.env.TRENDING_PROVIDER ?? "dexscreener").toLowerCase();
 }
 
-async function fetchJson(url: string, headers: Record<string, string> = {}): Promise<unknown> {
+async function fetchJson(url: string, headers: Record<string, string> = {}, maxBytes = 2 * 1024 * 1024): Promise<unknown> {
+  const { readBounded } = await import("./bounded");
   const response = await fetch(url, {
     headers: { accept: "application/json", ...headers },
     next: { revalidate: 60 },
+    redirect: "error",
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) throw new Error(`${new URL(url).host}: HTTP ${response.status}`);
-  return response.json();
+  const bytes = await readBounded(response.body, maxBytes);
+  if (bytes === null) throw new Error(`${new URL(url).host}: réponse trop volumineuse`);
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
 function fromPumpLike(raw: Record<string, unknown>): TrendingCoin | null {
-  if (typeof raw.mint !== "string") return null;
+  if (typeof raw.mint !== "string" || !MINT_RE.test(raw.mint)) return null;
   return {
     mint: raw.mint,
-    name: typeof raw.name === "string" ? raw.name : raw.mint.slice(0, 6),
-    symbol: typeof raw.symbol === "string" ? raw.symbol : "TOKEN",
-    description: typeof raw.description === "string" ? raw.description : undefined,
-    image_uri: typeof raw.image_uri === "string" ? raw.image_uri : undefined,
-    metadata_uri: typeof raw.metadata_uri === "string" ? raw.metadata_uri : undefined,
-    twitter: typeof raw.twitter === "string" ? raw.twitter : null,
-    telegram: typeof raw.telegram === "string" ? raw.telegram : null,
-    website: typeof raw.website === "string" ? raw.website : null,
-    discord: typeof raw.discord === "string" ? raw.discord : null,
+    name: capText(raw.name, 64) ?? raw.mint.slice(0, 6),
+    symbol: capText(raw.symbol, 32) ?? "TOKEN",
+    description: capText(raw.description, 1000),
+    image_uri: httpsUrl(raw.image_uri) ?? undefined,
+    metadata_uri: httpsUrl(raw.metadata_uri) ?? undefined,
+    twitter: httpsUrl(raw.twitter),
+    telegram: httpsUrl(raw.telegram),
+    website: httpsUrl(raw.website),
+    discord: httpsUrl(raw.discord),
     usd_market_cap: num(raw.usd_market_cap) ?? num(raw.market_cap),
     volume_24h: num(raw.volume_24h),
     price_usd: num(raw.price_usd),
@@ -107,14 +121,14 @@ async function fromDexScreener(category: Category): Promise<TrendingCoin[]> {
   const mapped = pairs
     .map((pair): TrendingCoin | null => {
       const base = pair.baseToken as { address?: string; name?: string; symbol?: string } | undefined;
-      if (!base?.address) return null;
+      if (!base?.address || !MINT_RE.test(base.address)) return null;
       const info = pair.info as { imageUrl?: string } | undefined;
       const volume = pair.volume as { h24?: number } | undefined;
       return {
         mint: base.address,
-        name: base.name ?? base.address.slice(0, 6),
-        symbol: base.symbol ?? "TOKEN",
-        image_uri: info?.imageUrl ?? icons.get(base.address),
+        name: capText(base.name, 64) ?? base.address.slice(0, 6),
+        symbol: capText(base.symbol, 32) ?? "TOKEN",
+        image_uri: httpsUrl(info?.imageUrl) ?? httpsUrl(icons.get(base.address)) ?? undefined,
         twitter: linksByMint.get(base.address)?.twitter ?? null,
         telegram: linksByMint.get(base.address)?.telegram ?? null,
         website: linksByMint.get(base.address)?.website ?? null,
@@ -123,7 +137,7 @@ async function fromDexScreener(category: Category): Promise<TrendingCoin[]> {
         volume_24h: num(volume?.h24),
         price_usd: num(Number(pair.priceUsd)),
         created_timestamp: num(pair.pairCreatedAt),
-        coin_link: typeof pair.url === "string" ? pair.url : `https://pump.fun/coin/${base.address}`,
+        coin_link: httpsUrl(pair.url) ?? `https://pump.fun/coin/${base.address}`,
       };
     })
     .filter((coin): coin is TrendingCoin => coin !== null);

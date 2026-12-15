@@ -18,6 +18,24 @@ export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 const BASE58_LIKE = /^[A-Za-z0-9]{1,128}$/;
 const WALLET_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
+export const HISTORY_STATUSES = ["submitted", "confirmed", "failed", "unknown"] as const;
+export type HistoryStatus = (typeof HISTORY_STATUSES)[number];
+
+const STATUS_RANK: Record<HistoryStatus, number> = {
+  submitted: 1,
+  unknown: 2,
+  confirmed: 3,
+  failed: 3,
+};
+
+function cleanStatus(value: unknown): HistoryStatus | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || !(HISTORY_STATUSES as readonly string[]).includes(value)) {
+    throw new Error("status invalide.");
+  }
+  return value as HistoryStatus;
+}
+
 function cleanString(value: unknown, field: string, max = 200): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") throw new Error(`Champ ${field} invalide.`);
@@ -75,6 +93,13 @@ export function sanitizeHistoryEntry(
     if (isPumpfun !== undefined) out.isPumpfun = isPumpfun;
     const lpLocked = cleanBool(entry.lpLocked, "lpLocked");
     if (lpLocked !== undefined) out.lpLocked = lpLocked;
+    const status = cleanStatus(entry.status);
+    if (status !== undefined) out.status = status;
+    for (const field of ["confirmedAt", "statusCheckedAt"] as const) {
+      const value = cleanString(entry[field], field, 64);
+      if (value !== undefined) out[field] = value;
+    }
+    if (Number.isSafeInteger(entry.slot)) out.slot = entry.slot;
     return out;
   }
 
@@ -98,7 +123,58 @@ export function sanitizeHistoryEntry(
   if (Number.isSafeInteger(entry.slot)) out.slot = entry.slot;
   const lpLocked = cleanBool(entry.lpLocked, "lpLocked");
   if (lpLocked !== undefined) out.lpLocked = lpLocked;
+  const status = cleanStatus(entry.status);
+  if (status !== undefined) out.status = status;
+  for (const field of ["confirmedAt", "statusCheckedAt"] as const) {
+    const value = cleanString(entry[field], field, 64);
+    if (value !== undefined) out[field] = value;
+  }
   return out;
+}
+
+/**
+ * Valide un correctif d'historique (mise à jour de statut/enrichissement uniquement).
+ * Les champs d'identité (wallet, mints, montants) ne sont jamais modifiables par un patch.
+ */
+export function sanitizeHistoryUpdate(
+  kind: "tokens" | "pools",
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    throw new Error("Correctif invalide.");
+  }
+  const allowed =
+    kind === "tokens"
+      ? ["status", "confirmedAt", "statusCheckedAt", "slot"]
+      : ["status", "confirmedAt", "statusCheckedAt", "slot", "verifiedAt", "signatures", "programs"];
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(patch)) {
+    if (!allowed.includes(key)) throw new Error(`Champ non modifiable: ${key}.`);
+  }
+  const status = cleanStatus(patch.status);
+  if (status !== undefined) out.status = status;
+  for (const field of ["confirmedAt", "statusCheckedAt", "verifiedAt"] as const) {
+    const value = cleanString(patch[field], field, 64);
+    if (value !== undefined) out[field] = value;
+  }
+  if (Number.isSafeInteger(patch.slot)) out.slot = patch.slot;
+  if (Array.isArray(patch.signatures)) {
+    out.signatures = patch.signatures
+      .filter((item): item is string => typeof item === "string" && item.length <= 128)
+      .slice(0, 10);
+  }
+  if (Array.isArray(patch.programs)) {
+    out.programs = patch.programs
+      .filter((item): item is string => typeof item === "string" && item.length <= 128)
+      .slice(0, 10);
+  }
+  return out;
+}
+
+export function statusRank(status: unknown): number {
+  return typeof status === "string" && status in STATUS_RANK
+    ? STATUS_RANK[status as HistoryStatus]
+    : 0;
 }
 
 export function validateTokenForm(

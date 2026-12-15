@@ -252,8 +252,18 @@ function u64Bytes(value: bigint): Uint8Array {
 const MINT_A = WALLET_B;
 const ATA_A = "AtaA1111111111111111111111111111111111111";
 const ATA_B = "AtaB1111111111111111111111111111111111111";
-const VAULT = "Vault11111111111111111111111111111111111";
+const VAULT_A_S = "VaultA11111111111111111111111111111111111";
+const VAULT_B_S = "VaultB11111111111111111111111111111111111";
+// Destination des transferts mintA dans les fixtures = coffre du mintA (position 11 si mintA est le 2e trié).
+const VAULT = VAULT_B_S;
 const ATTACKER = "Attacker1111111111111111111111111111111";
+const CPMM_CONFIG = "Config111111111111111111111111111111111111";
+const CPMM_POOL = "Pool11111111111111111111111111111111111111";
+const CPMM_AUTHORITY = "Auth11111111111111111111111111111111111111";
+const CPMM_LPMINT = "LpMint111111111111111111111111111111111111";
+const CPMM_OBS = "Obs111111111111111111111111111111111111111";
+const CPMM_USERLP = "UserLp111111111111111111111111111111111111";
+const CPMM_FEE = "DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8";
 
 /** Data CPMM réelle (32 o) : disc 8 o, montant mint trié 1, montant mint trié 2, openTime 0. */
 function cpmmData(amountA = 1_000_000n, amountB = 100_000_000n): Uint8Array {
@@ -288,14 +298,25 @@ function cpmmKeys(): string[] {
   const ataFor = (mint: string) => (mint === MINT_A ? ATA_A : ATA_B);
   return [
     WALLET_A,
-    "Config111111111111111111111111111111111111",
-    "Pool11111111111111111111111111111111111111",
-    "Auth11111111111111111111111111111111111111",
+    CPMM_CONFIG,
+    CPMM_AUTHORITY,
+    CPMM_POOL,
     sorted[0],
     sorted[1],
-    VAULT,
+    CPMM_LPMINT,
     ataFor(sorted[0]),
     ataFor(sorted[1]),
+    CPMM_USERLP,
+    VAULT_A_S,
+    VAULT_B_S,
+    CPMM_FEE,
+    CPMM_OBS,
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "11111111111111111111111111111111",
+    "SysvarRent111111111111111111111111111111111",
   ];
 }
 
@@ -324,6 +345,15 @@ const expectedPool = {
   amountB: 100_000_000n,
   ataA: ATA_A,
   ataB: ATA_B,
+  configId: CPMM_CONFIG,
+  authority: CPMM_AUTHORITY,
+  poolId: CPMM_POOL,
+  lpMint: CPMM_LPMINT,
+  vaultA: VAULT_A_S,
+  vaultB: VAULT_B_S,
+  observationId: CPMM_OBS,
+  userLpAccount: CPMM_USERLP,
+  poolFeeAccount: CPMM_FEE,
 };
 
 test("intégrité transaction pool : transfert légitime accepté, détournement refusé", () => {
@@ -423,7 +453,7 @@ test("TransferChecked officiel [source, mint, destination, autorité] validé", 
   // Données trop courtes.
   const short = structuredClone(tx) as typeof tx;
   short.instructions[1].data = new Uint8Array([12, 1, 2]);
-  assert.throws(() => assertPreparedTransaction(short, WALLET_A, expectedPool), /trop courtes/);
+  assert.throws(() => assertPreparedTransaction(short, WALLET_A, expectedPool), /trop courtes|longueur de données/);
 
   // Comptes incomplets (3 au lieu de 4).
   const missingKey = structuredClone(tx) as typeof tx;
@@ -472,7 +502,7 @@ test("CreateAccount officiel : lamports@4, space@12, owner@20..52", () => {
   // Données tronquées.
   assert.throws(
     () => assertPreparedTransaction(withCreate(new Uint8Array([0, 0, 0, 0, 1])), WALLET_A, expectedPool),
-    /trop courtes/,
+    /trop courtes|longueur de données/,
   );
 
   function ATTACKER_PADDED(): string {
@@ -755,7 +785,7 @@ test("fixture SDK réelle Raydium : transaction figée acceptée, falsification 
 
 test("comptes utilisateur CPMM obligatoires : positions 7 et 8 refusées si absentes", () => {
   const missing8 = poolTx(VAULT, 1_000_000n);
-  missing8.instructions[0].keys = missing8.instructions[0].keys.slice(0, 8);
+  (missing8.instructions[0].keys as Array<string | undefined>)[8] = undefined;
   assert.throws(() => assertPreparedTransaction(missing8, WALLET_A, expectedPool), /compte utilisateur du pool manquant \(position 8\)/);
 
   const missing7 = poolTx(VAULT, 1_000_000n);

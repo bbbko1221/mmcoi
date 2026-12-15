@@ -1,7 +1,7 @@
 import { mkdir, copyFile, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { sanitizeHistoryEntry } from "./validation";
+import { sanitizeHistoryEntry, sanitizeHistoryUpdate, statusRank } from "./validation";
 
 export type LocalToken = Record<string, unknown> & { tokenAddress?: string; txId?: string; wallet?: string };
 export type LocalPool = Record<string, unknown> & { txId?: string; wallet?: string };
@@ -27,13 +27,6 @@ function serialize<T>(task: () => Promise<T>): Promise<T> {
 
 function empty(): LocalData {
   return { createdTokens: [], createdPools: [] };
-}
-
-function asEntries(value: unknown): Array<Record<string, unknown>> {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item))
-    .slice(-MAX_ENTRIES);
 }
 
 /**
@@ -64,10 +57,53 @@ export async function readLocalData(): Promise<LocalData> {
   if (typeof data.version === "number" && data.version > SCHEMA_VERSION) {
     throw new Error(`Version de schéma non prise en charge: ${data.version}.`);
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Fichier ${FILE} illisible (racine inattendue). Restaurez ${BACKUP_FILE} ou corrigez le fichier.`);
+  }
   if (!("createdTokens" in data) && !("createdPools" in data)) {
     throw new Error(`Fichier ${FILE} illisible (schéma inattendu). Restaurez ${BACKUP_FILE} ou corrigez le fichier.`);
   }
-  return { createdTokens: asEntries(data.createdTokens), createdPools: asEntries(data.createdPools) };
+  for (const key of ["createdTokens", "createdPools"] as const) {
+    if (data[key] !== undefined && !Array.isArray(data[key])) {
+      throw new Error(`Fichier ${FILE} illisible (${key} n'est pas un tableau).`);
+    }
+  }
+  return {
+    createdTokens: parseEntries(data.createdTokens, "createdTokens"),
+    createdPools: parseEntries(data.createdPools, "createdPools"),
+  };
+}
+
+function parseEntries(value: unknown, label: string): Array<Record<string, unknown>> {
+  if (value === undefined) return [];
+  const entries = value as unknown[];
+  if (entries.length > MAX_ENTRIES) {
+    throw new Error(`Fichier ${FILE} illisible (${label} dépasse ${MAX_ENTRIES} entrées).`);
+  }
+  const seen = new Set<string>();
+  entries.forEach((item, index) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`Fichier ${FILE} illisible (${label}[${index}] n'est pas un objet).`);
+    }
+    const record = item as Record<string, unknown>;
+    if (record.tokenAddress !== undefined && typeof record.tokenAddress !== "string") {
+      throw new Error(`Fichier ${FILE} illisible (${label}[${index}].tokenAddress).`);
+    }
+    if (record.txId !== undefined && typeof record.txId !== "string") {
+      throw new Error(`Fichier ${FILE} illisible (${label}[${index}].txId).`);
+    }
+    const key = String(record.tokenAddress ?? record.txId ?? "");
+    if (label === "createdTokens" && key) {
+      if (seen.has(key)) throw new Error(`Fichier ${FILE} illisible (token en double: ${key}).`);
+      seen.add(key);
+    }
+    if (label === "createdPools") {
+      if (!record.txId) throw new Error(`Fichier ${FILE} illisible (pool sans txId à l'index ${index}).`);
+      if (seen.has(key)) throw new Error(`Fichier ${FILE} illisible (pool en double: ${key}).`);
+      seen.add(key);
+    }
+  });
+  return entries as Array<Record<string, unknown>>;
 }
 
 async function writeAtomic(data: LocalData): Promise<void> {
@@ -172,6 +208,64 @@ export async function removeLocalData(kind: EntryKind, key: string): Promise<Loc
     } else {
       current.createdPools = current.createdPools.filter((item) => String(item.txId ?? "") !== key);
     }
+    await writeAtomic(current);
+    return current;
+  });
+}
+
+/**
+ * Met à jour une entrée existante de façon idempotente et monotone :
+ * - le statut ne régresse jamais (submitted < unknown < confirmed|failed) ;
+ * - signatures/programs sont fusionnés en union dédupliquée ;
+ * - confirmedAt/verifiedAt ne sont écrits qu'une fois ;
+ * - aucun changement effectif → aucune écriture.
+ */
+export async function updateLocalData(
+  kind: EntryKind,
+  key: string,
+  patch: Record<string, unknown>,
+): Promise<LocalData> {
+  if (!key || key.length > 200) throw new Error("Clé invalide.");
+  const clean = sanitizeHistoryUpdate(kind, patch);
+  return serialize(async () => {
+    const current = await readLocalData();
+    const list = (kind === "tokens" ? current.createdTokens : current.createdPools) as Array<Record<string, unknown>>;
+    const entry = list.find(
+      (item) =>
+        String(item.tokenAddress ?? item.txId ?? "") === key || String(item.txId ?? "") === key,
+    );
+    if (!entry) throw new Error("Entrée introuvable.");
+
+    let changed = false;
+    const apply = (field: string, value: unknown, onlyIfAbsent = false) => {
+      if (value === undefined) return;
+      if (onlyIfAbsent && entry[field] !== undefined) return;
+      if (JSON.stringify(entry[field]) !== JSON.stringify(value)) {
+        entry[field] = value;
+        changed = true;
+      }
+    };
+
+    if (typeof clean.status === "string") {
+      if (statusRank(clean.status) > statusRank(entry.status)) {
+        entry.status = clean.status;
+        changed = true;
+      }
+    }
+    apply("confirmedAt", clean.confirmedAt, true);
+    apply("verifiedAt", clean.verifiedAt, true);
+    apply("slot", clean.slot, true);
+    apply("statusCheckedAt", clean.statusCheckedAt);
+    for (const field of ["signatures", "programs"] as const) {
+      const incoming = clean[field];
+      if (Array.isArray(incoming)) {
+        const existing = Array.isArray(entry[field]) ? (entry[field] as string[]) : [];
+        const merged = [...new Set([...existing, ...(incoming as string[])])].slice(0, 10);
+        apply(field, merged);
+      }
+    }
+
+    if (!changed) return current;
     await writeAtomic(current);
     return current;
   });

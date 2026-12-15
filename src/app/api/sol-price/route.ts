@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { readBounded } from "@/lib/bounded";
 import { apiError } from "@/lib/errors";
 
 /** Prix SOL/USD côté serveur (cache 60 s), avec repli DexScreener. */
@@ -8,24 +9,30 @@ export const runtime = "nodejs";
 const CACHE_MS = 60_000;
 let cached: { price: number; at: number } | null = null;
 
+async function readJsonCapped(response: Response, maxBytes: number): Promise<unknown> {
+  const bytes = await readBounded(response.body, maxBytes);
+  if (bytes === null) throw new Error("Réponse trop volumineuse.");
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
 async function fromCoinGecko(): Promise<number | null> {
   const response = await fetch(
     "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd",
-    { signal: AbortSignal.timeout(10_000), headers: { accept: "application/json" } },
+    { signal: AbortSignal.timeout(10_000), redirect: "error", headers: { accept: "application/json" } },
   );
   if (!response.ok) return null;
-  const data = (await response.json()) as { solana?: { usd?: number } };
+  const data = (await readJsonCapped(response, 64 * 1024)) as { solana?: { usd?: number } };
   const price = data.solana?.usd;
-  return typeof price === "number" && Number.isFinite(price) ? price : null;
+  return typeof price === "number" && Number.isFinite(price) && price > 0 ? price : null;
 }
 
 async function fromDexScreener(): Promise<number | null> {
   const response = await fetch(
     "https://api.dexscreener.com/latest/dex/search?q=SOL%2FUSDC",
-    { signal: AbortSignal.timeout(10_000), headers: { accept: "application/json" } },
+    { signal: AbortSignal.timeout(10_000), redirect: "error", headers: { accept: "application/json" } },
   );
   if (!response.ok) return null;
-  const data = (await response.json()) as { pairs?: Array<Record<string, unknown>> };
+  const data = (await readJsonCapped(response, 1024 * 1024)) as { pairs?: Array<Record<string, unknown>> };
   const pair = (data.pairs ?? []).find(
     (item) => item.chainId === "solana" && item.dexId === "raydium",
   );

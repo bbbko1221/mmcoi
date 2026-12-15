@@ -18,13 +18,22 @@ type DexProfile = {
 };
 
 async function getJson(url: string, timeoutMs = 12_000): Promise<unknown> {
+  const { readBounded } = await import("./bounded");
   const response = await fetch(url, {
     headers: { accept: "application/json" },
     next: { revalidate: 120 },
+    redirect: "error",
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.json();
+  const bytes = await readBounded(response.body, 1024 * 1024);
+  if (bytes === null) throw new Error("Réponse trop volumineuse.");
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+function httpsOnly(value: unknown): string | null {
+  return typeof value === "string" && value.startsWith("https://") && value.length <= 2048 ? value : null;
 }
 
 function twitterHandle(links: DexProfile["links"]): string {
@@ -40,7 +49,7 @@ function twitterHandle(links: DexProfile["links"]): string {
 async function fromDexScreener(): Promise<FeedItem[]> {
   const profiles = (await getJson("https://api.dexscreener.com/token-profiles/latest/v1")) as DexProfile[];
   const solana = (Array.isArray(profiles) ? profiles : [])
-    .filter((item) => typeof item.tokenAddress === "string")
+    .filter((item) => typeof item.tokenAddress === "string" && MINT_RE.test(item.tokenAddress))
     .slice(0, 12);
 
   const enriched = await Promise.all(
@@ -50,7 +59,7 @@ async function fromDexScreener(): Promise<FeedItem[]> {
       let symbol = "TOKEN";
       let created: string | null = null;
       let text = `Nouveau token Solana · ${mint}`;
-      let images = profile.header ? [profile.header] : [];
+      let images = httpsOnly(profile.header) ? [httpsOnly(profile.header) as string] : [];
 
       try {
         const pairs = (await getJson(
@@ -60,12 +69,13 @@ async function fromDexScreener(): Promise<FeedItem[]> {
         const pair = (pairs.pairs ?? []).find((item) => item.chainId === "solana");
         if (pair) {
           const base = pair.baseToken as { name?: string; symbol?: string } | undefined;
-          name = base?.name ?? name;
-          symbol = base?.symbol ?? symbol;
+          name = typeof base?.name === "string" ? base.name.slice(0, 64) : name;
+          symbol = typeof base?.symbol === "string" ? base.symbol.slice(0, 32) : symbol;
           const ts = Number(pair.pairCreatedAt);
-          created = Number.isFinite(ts) && ts > 0 ? new Date(ts).toISOString() : null;
+          const createdDate = Number.isFinite(ts) && ts > 0 && ts < 8.64e15 ? new Date(ts) : null;
+          created = createdDate && !Number.isNaN(createdDate.getTime()) ? createdDate.toISOString() : null;
           const price = typeof pair.priceUsd === "string" ? Number(pair.priceUsd) : NaN;
-          text = `Nouveau token $${symbol} (${name})${Number.isFinite(price) ? ` · $${price}` : ""}`;
+          text = `Nouveau token $${symbol} (${name})${Number.isFinite(price) && price >= 0 ? ` · $${price}` : ""}`;
         }
       } catch {
         // Le profil reste exploitable même si le détail du pair échoue.
@@ -76,7 +86,7 @@ async function fromDexScreener(): Promise<FeedItem[]> {
         twitter?.url && twitter.url.startsWith("https://")
           ? twitter.url
           : `https://dexscreener.com/solana/${mint}`;
-      const icon = profile.icon ?? null;
+      const icon = httpsOnly(profile.icon);
       if (icon && images.length === 0) images = [icon];
 
       return {
@@ -115,9 +125,11 @@ function tag(block: string, name: string): string {
 async function fromRss(): Promise<FeedItem[]> {
   const url = process.env.XFEED_RSS_URL?.trim();
   if (!url) throw new Error("XFEED_RSS_URL non configuré.");
+  const { readBounded } = await import("./bounded");
   const response = await fetch(url, {
     headers: { accept: "application/rss+xml, application/xml, text/xml" },
     next: { revalidate: 120 },
+    redirect: "error",
     signal: AbortSignal.timeout(12_000),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -125,7 +137,9 @@ async function fromRss(): Promise<FeedItem[]> {
   if (Number.isFinite(declared) && declared > 2 * 1024 * 1024) {
     throw new Error("Flux RSS trop volumineux.");
   }
-  const xml = (await response.text()).slice(0, 2 * 1024 * 1024);
+  const bytes = await readBounded(response.body, 2 * 1024 * 1024);
+  if (bytes === null) throw new Error("Flux RSS trop volumineux.");
+  const xml = new TextDecoder().decode(bytes);
   const blocks = xml.match(/<(item|entry)[\s>][\s\S]*?<\/\1>/gi) ?? [];
   const host = new URL(url).hostname.replace(/^www\./, "");
 
@@ -137,7 +151,7 @@ async function fromRss(): Promise<FeedItem[]> {
       const description = tag(block, "description") || tag(block, "summary") || tag(block, "content");
       const date = tag(block, "pubDate") || tag(block, "published") || tag(block, "updated");
       const guid = tag(block, "guid") || link || `${index}`;
-      const image = block.match(/https?:\/\/[^"'\s<>]+\.(?:png|jpe?g|webp)(?:\?[^"'\s<>]*)?/i)?.[0] ?? null;
+      const image = block.match(/https:\/\/[^"'\s<>]+\.(?:png|jpe?g|webp)(?:\?[^"'\s<>]*)?/i)?.[0] ?? null;
       const timestamp = date ? Date.parse(date) : NaN;
       let safeUrl: string | null = null;
       try {

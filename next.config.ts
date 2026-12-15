@@ -27,9 +27,8 @@ const nextConfig: NextConfig = {
           { key: "Referrer-Policy", value: "no-referrer" },
           {
             key: "Content-Security-Policy",
-            // Tous les fetch navigateur sont same-origin (proxy /api/*) : pas besoin de https: générique.
-            // img-src reste large : les icônes viennent d'hôtes tiers arbitraires (DexScreener, IPFS).
-            value: `frame-ancestors 'none'; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src ${connectSources}; font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'self'`,
+            // img-src restreint aux CDN réellement utilisés (icônes DexScreener/Jupiter, passerelle Pinata, avatars X).
+            value: `frame-ancestors 'none'; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://cdn.dexscreener.com https://static.datapi.jup.ag https://gateway.pinata.cloud https://ipfs.io https://pbs.twimg.com https://img-v1.raydium.io; connect-src ${connectSources}; font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'self'`,
           },
         ],
       },

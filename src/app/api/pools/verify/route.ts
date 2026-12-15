@@ -67,8 +67,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const signer = transaction.transaction.message.accountKeys[0]?.pubkey;
-    if (!signer?.equals(wallet)) {
+    // Le signataire est recherché explicitement (pas supposé en première position).
+    const signerEntry = transaction.transaction.message.accountKeys.find(
+      (key) => key.pubkey.equals(wallet) && key.signer,
+    );
+    if (!signerEntry) {
       return NextResponse.json(
         { verified: false, error: "Signature non signée par ce wallet.", code: "auth" },
         { status: 403 },
@@ -80,21 +83,41 @@ export async function POST(request: Request) {
       .map((instruction) => KNOWN_PROGRAMS[instruction.programId.toBase58()])
       .filter((value): value is string => !!value);
 
-    if (invited.length === 0) {
+    // Création de pool identifiée précisément : instruction CPMM `initialize` (positions 4/5 = mints).
+    const CPMM_DISC = [175, 175, 109, 31, 13, 152, 155, 237];
+    type DecodedIx = {
+      data?: Uint8Array;
+      accounts?: Array<{ toBase58(): string }>;
+    };
+    const createPool = message.instructions.find((instruction) => {
+      if (instruction.programId.toBase58() !== "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C") return false;
+      const data = (instruction as DecodedIx).data;
+      if (!data) return false;
+      const bytes = Buffer.from(data);
+      return bytes.length >= 8 && CPMM_DISC.every((byte, index) => bytes[index] === byte);
+    });
+    if (!createPool) {
       return NextResponse.json(
         {
           verified: false,
-          error: "Aucune instruction de pool connue dans cette transaction.",
+          error:
+            invited.length > 0
+              ? "Interaction avec un programme connu détectée, mais aucune création de pool identifiée."
+              : "Aucune instruction de pool connue dans cette transaction.",
           code: "validation",
         },
         { status: 400 },
       );
     }
+    const accounts = (createPool as DecodedIx).accounts ?? [];
+    const mints = [accounts[4]?.toBase58(), accounts[5]?.toBase58()];
 
     return NextResponse.json({
       verified: true,
       signature: body.signature,
+      operation: "raydium_create_pool",
       programs: [...new Set(invited)],
+      mints,
       slot: transaction.slot,
       blockTime: transaction.blockTime,
     });

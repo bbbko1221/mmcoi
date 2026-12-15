@@ -319,12 +319,31 @@ export function XFeed() {
           name: safeName,
           symbol: safeSymbol,
           source: "x-feed",
+          status: "submitted",
         });
       } catch {
         historyError = `Token créé (${built.mintAddress}), historique local non écrit.`;
       }
 
-      await confirmSignature(connection, signature);
+      try {
+        const confirmation = await confirmSignature(connection, signature);
+        await userData
+          .updateToken(built.mintAddress, {
+            status: "confirmed",
+            confirmedAt: new Date().toISOString(),
+            slot: confirmation.slot,
+          })
+          .catch(() => undefined);
+      } catch (confirmError) {
+        const message = confirmError instanceof Error ? confirmError.message : "";
+        await userData
+          .updateToken(built.mintAddress, {
+            status: message.startsWith("Transaction rejetée") ? "failed" : "unknown",
+            statusCheckedAt: new Date().toISOString(),
+          })
+          .catch(() => undefined);
+        throw confirmError;
+      }
 
       setSelected(null);
       setNotice(historyError ?? `Token créé : ${built.mintAddress}`);

@@ -50,6 +50,8 @@ export type PreparedInstructionLike = {
   programId: string;
   keys: string[];
   data: Uint8Array;
+  /** Métadonnées d'origine quand disponibles (transfert depuis la transaction désérialisée). */
+  metas?: Array<{ isSigner: boolean; isWritable: boolean }>;
 };
 
 export type PreparedTransactionLike = {
@@ -58,12 +60,24 @@ export type PreparedTransactionLike = {
 };
 
 export type ExpectedPool = {
+  /** "pool" (défaut) : création complète. "setup" : seule la création d'ATA est autorisée. */
+  kind?: "pool" | "setup";
   mintA: string;
   mintB: string;
   amountA: bigint;
   amountB: bigint;
   ataA?: string;
   ataB?: string;
+  /** Comptes CPMM attendus (calculés par le client via PDA), vérifiés par position quand fournis. */
+  configId?: string;
+  authority?: string;
+  poolId?: string;
+  lpMint?: string;
+  vaultA?: string;
+  vaultB?: string;
+  observationId?: string;
+  userLpAccount?: string;
+  poolFeeAccount?: string;
 };
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -233,13 +247,14 @@ export function assertPreparedTransaction(
     if (!ALLOWED_POOL_PROGRAMS.has(instruction.programId)) {
       throw new Error(`Transaction refusée : programme inattendu ${instruction.programId}.`);
     }
-    if (instruction.data.length === 0) {
+    if (instruction.data.length === 0 && instruction.programId !== ASSOCIATED_TOKEN_PROGRAM_ID) {
       throw new Error("Transaction refusée : instruction sans données.");
     }
   }
 
   const cpmm = transaction.instructions.filter((i) => i.programId === RAYDIUM_CPMM_PROGRAM_ID);
-  if (!expected) {
+  const isSetup = expected?.kind === "setup";
+  if (!expected || isSetup) {
     if (cpmm.length > 0) throw new Error("Transaction refusée : instruction de pool inattendue.");
   } else {
     if (cpmm.length !== 1) {
@@ -251,6 +266,44 @@ export function assertPreparedTransaction(
     if (cpmmKeys[4] !== sortedMints[0] || cpmmKeys[5] !== sortedMints[1]) {
       throw new Error("Transaction refusée : positions des mints du pool inattendues.");
     }
+    // Rôles exacts des comptes CPMM (positions du SDK 0.2.88-alpha, voir docs/security.md).
+    if (cpmmKeys.length !== 20) {
+      throw new Error("Transaction refusée : nombre de comptes CPMM inattendu.");
+    }
+    const roleChecks: Array<[number, string | undefined, string]> = [
+      [0, wallet, "payeur"],
+      [1, expected.configId, "configuration"],
+      [2, expected.authority, "autorité du programme"],
+      [3, expected.poolId, "compte du pool"],
+      [6, expected.lpMint, "mint LP"],
+      [9, expected.userLpAccount, "compte LP utilisateur"],
+      [10, expected.vaultA, "coffre du premier mint"],
+      [11, expected.vaultB, "coffre du second mint"],
+      [12, expected.poolFeeAccount, "compte de frais de création"],
+      [13, expected.observationId, "compte d'observation"],
+      [14, TOKEN_PROGRAM_ID_BASE58, "programme du premier mint"],
+      [15, TOKEN_PROGRAM_ID_BASE58, "programme du second mint"],
+      [16, TOKEN_PROGRAM_ID_BASE58, "programme des tokens"],
+      [17, ASSOCIATED_TOKEN_PROGRAM_ID, "programme ATA"],
+      [18, SYSTEM_PROGRAM_ID, "programme System"],
+      [19, "SysvarRent111111111111111111111111111111111", "compte Rent"],
+    ];
+    for (const [index, wanted, label] of roleChecks) {
+      if (wanted !== undefined && cpmmKeys[index] !== wanted) {
+        throw new Error(`Transaction refusée : rôle « ${label} » incohérent (position ${index}).`);
+      }
+    }
+    // Métadonnées de signature quand disponibles : le payeur doit être signataire,
+    // les deux mints ne doivent pas l'être.
+    const cpmmMetas = cpmm[0].metas;
+    if (cpmmMetas) {
+      if (!cpmmMetas[0]?.isSigner) {
+        throw new Error("Transaction refusée : payeur du pool non signataire.");
+      }
+      if (cpmmMetas[4]?.isSigner || cpmmMetas[5]?.isSigner) {
+        throw new Error("Transaction refusée : mint du pool marqué signataire.");
+      }
+    }
     // Discriminant officiel de l'instruction de création (initialize) du programme CPMM.
     requireLength(cpmm[0].data, 8, "CPMM createPool");
     for (let i = 0; i < 8; i += 1) {
@@ -259,15 +312,16 @@ export function assertPreparedTransaction(
       }
     }
     // Montants CPMM (data SDK actuelle : disc 8 octets, puis montant minttrié 1, montant mintrié 2, openTime).
-    requireLength(cpmm[0].data, 32, "CPMM createPool");
+    if (cpmm[0].data.length !== 32) {
+      throw new Error("Transaction refusée : longueur de données CPMM inattendue.");
+    }
     const expectedAmounts = sortedMints.map((mint) => (mint === expected.mintA ? expected.amountA : expected.amountB));
     if (readU64(cpmm[0].data, 8) !== expectedAmounts[0] || readU64(cpmm[0].data, 16) !== expectedAmounts[1]) {
       throw new Error("Transaction refusée : montants de création du pool incohérents avec la demande.");
     }
-    const openTime = readU64(cpmm[0].data, 24);
-    const nowSeconds = BigInt(Math.floor(Date.now() / 1000));
-    if (openTime > nowSeconds + 3600n) {
-      throw new Error("Transaction refusée : ouverture du pool programmée trop loin dans le futur.");
+    // openTime : la route de préparation passe toujours startTime = 0 (ouverture immédiate).
+    if (readU64(cpmm[0].data, 24) !== 0n) {
+      throw new Error("Transaction refusée : heure d'ouverture du pool inattendue.");
     }
   }
 
@@ -286,8 +340,10 @@ export function assertPreparedTransaction(
       created.add(instruction.keys[1]);
     }
   }
-  const cpmmKeys = new Set(cpmm[0]?.keys ?? []);
-  const isVaultDest = (key: string) => cpmmKeys.has(key) || created.has(key);
+  const cpmmKeyList = cpmm[0]?.keys ?? [];
+  // Destinations légitimes d'un transfert : les deux coffres du pool (positions 10/11) ou un compte créé dans la tx.
+  const isVaultDest = (key: string) =>
+    key === cpmmKeyList[10] || key === cpmmKeyList[11] || created.has(key);
   const isKnownSource = (key: string) =>
     key === expected?.ataA || key === expected?.ataB || created.has(key);
 
@@ -351,7 +407,9 @@ export function assertPreparedTransaction(
 
   // Plafond cumulatif de SOL sortant via le System Program (anti-drain multi-instructions).
   let systemOut = 0n;
-  const systemCap = expected ? expected.amountB + 100_000_000n : 10_000_000n;
+  const systemCap = isSetup ? 10_000_000n : expected ? expected.amountB + 100_000_000n : 10_000_000n;
+  // Cumul des transferts token par mint vérifié (anti-double-drain par instructions répétées).
+  const transferSums = new Map<string, bigint>();
   const addSystemOut = (lamports: bigint) => {
     systemOut += lamports;
     if (systemOut > systemCap) {
@@ -363,14 +421,14 @@ export function assertPreparedTransaction(
     if (instruction.programId === COMPUTE_BUDGET_PROGRAM_ID) {
       const disc = instruction.data[0];
       if (disc === 2) {
-        // SetComputeUnitLimit : unités u32 @1.
-        requireLength(instruction.data, 5, "ComputeBudget");
+        // SetComputeUnitLimit : unités u32 @1 (données exactement 5 octets).
+        if (instruction.data.length !== 5) throw new Error("Transaction refusée : données ComputeBudget inattendues.");
         if (readU32(instruction.data, 1) > 1_400_000) {
           throw new Error("Transaction refusée : limite d'unités de calcul excessive.");
         }
       } else if (disc === 3) {
-        // SetComputeUnitPrice : micro-lamports par unité u64 @1.
-        requireLength(instruction.data, 9, "ComputeBudget");
+        // SetComputeUnitPrice : micro-lamports par unité u64 @1 (données exactement 9 octets).
+        if (instruction.data.length !== 9) throw new Error("Transaction refusée : données ComputeBudget inattendues.");
         if (readU64(instruction.data, 1) > 2_000_000n) {
           throw new Error("Transaction refusée : prix d'unité de calcul excessif.");
         }
@@ -381,14 +439,14 @@ export function assertPreparedTransaction(
     }
 
     if (instruction.programId === TOKEN_PROGRAM_ID_BASE58) {
-      if (!expected) {
+      if (!expected || isSetup) {
         throw new Error("Transaction refusée : instruction Token inattendue dans la préparation.");
       }
       const disc = instruction.data[0];
 
       if (disc === 3) {
-        // Transfer : [source, destination, autorité], montant u64 @1.
-        requireLength(instruction.data, 9, "Transfer");
+        // Transfer : [source, destination, autorité], montant u64 @1 (données exactement 9 octets).
+        if (instruction.data.length !== 9) throw new Error("Transaction refusée : longueur de données Transfer inattendue.");
         if (instruction.keys.length < 3) throw new Error("Transaction refusée : Transfer incomplet.");
         const [source, dest] = instruction.keys;
         if (instruction.keys[2] !== wallet) {
@@ -402,9 +460,18 @@ export function assertPreparedTransaction(
         if (!allowedAmountsFor(source).includes(amount)) {
           throw new Error("Transaction refusée : montant du transfert token inattendu.");
         }
+        const sourceMint =
+          source === expected.ataA ? expected.mintA : source === expected.ataB ? expected.mintB : createdMint.get(source);
+        // Destination : le coffre du mint de la source uniquement (positions 10/11 selon le tri).
+        const sortedForDest = [expected.mintA, expected.mintB].sort(compareBase58);
+        const wantedDest = sourceMint === sortedForDest[0] ? cpmmKeyList[10] : cpmmKeyList[11];
+        if (sourceMint && dest !== wantedDest) {
+          throw new Error("Transaction refusée : transfert token vers le mauvais coffre.");
+        }
+        if (sourceMint) transferSums.set(sourceMint, (transferSums.get(sourceMint) ?? 0n) + amount);
       } else if (disc === 12) {
-        // TransferChecked : [source, mint, destination, autorité], montant u64 @1, décimales @9.
-        requireLength(instruction.data, 10, "TransferChecked");
+        // TransferChecked : [source, mint, destination, autorité], montant u64 @1, décimales @9 (exactement 10 octets).
+        if (instruction.data.length !== 10) throw new Error("Transaction refusée : longueur de données TransferChecked inattendue.");
         if (instruction.keys.length < 4) throw new Error("Transaction refusée : TransferChecked incomplet.");
         const [source, mint, dest] = instruction.keys;
         if (instruction.keys[3] !== wallet) {
@@ -432,7 +499,17 @@ export function assertPreparedTransaction(
         if (amount !== wanted) {
           throw new Error("Transaction refusée : montant du transfert token inattendu.");
         }
+        const sortedForDest = [expected.mintA, expected.mintB].sort(compareBase58);
+        const wantedDest = mint === sortedForDest[0] ? cpmmKeyList[10] : cpmmKeyList[11];
+        if (dest !== wantedDest) {
+          throw new Error("Transaction refusée : transfert vérifié vers le mauvais coffre.");
+        }
+        transferSums.set(mint, (transferSums.get(mint) ?? 0n) + amount);
       } else if (disc === 1 || disc === 9) {
+        // InitializeAccount / CloseAccount : données exactement 1 octet.
+        if (instruction.data.length !== 1) {
+          throw new Error("Transaction refusée : longueur de données Token inattendue.");
+        }
         // InitializeAccount / CloseAccount : uniquement sur un compte créé dans la tx ;
         // CloseAccount doit reverser au wallet, InitializeAccount doit avoir le wallet comme autorité.
         if (!instruction.keys[0] || !created.has(instruction.keys[0])) {
@@ -452,6 +529,10 @@ export function assertPreparedTransaction(
 
     if (instruction.programId === SYSTEM_PROGRAM_ID) {
       const disc = systemDisc(instruction);
+      // Le compte source/financeur de toute instruction System contrôlée est le wallet.
+      if (instruction.keys[0] !== wallet) {
+        throw new Error("Transaction refusée : compte source System différent du wallet.");
+      }
       const allowedOwners = new Set([
         TOKEN_PROGRAM_ID_BASE58,
         ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -465,7 +546,7 @@ export function assertPreparedTransaction(
         let space: bigint;
         let owner: string;
         if (disc === 0) {
-          requireLength(instruction.data, 52, "CreateAccount");
+          if (instruction.data.length !== 52) throw new Error("Transaction refusée : longueur de données CreateAccount inattendue.");
           lamports = readU64(instruction.data, 4);
           space = readU64(instruction.data, 12);
           owner = base58Encode(instruction.data.subarray(20, 52));
@@ -479,7 +560,9 @@ export function assertPreparedTransaction(
           }
           const seedLength = Number(seedLengthBig);
           const lamportsAt = 44 + seedLength;
-          requireLength(instruction.data, lamportsAt + 48, "CreateAccountWithSeed");
+          if (instruction.data.length !== lamportsAt + 48) {
+            throw new Error("Transaction refusée : longueur de données CreateAccountWithSeed inattendue.");
+          }
           lamports = readU64(instruction.data, lamportsAt);
           space = readU64(instruction.data, lamportsAt + 8);
           owner = base58Encode(instruction.data.subarray(lamportsAt + 16, lamportsAt + 48));
@@ -520,9 +603,9 @@ export function assertPreparedTransaction(
         }
         addSystemOut(lamports);
       } else if (disc === 2) {
-        // Transfer : lamports u64 @4.
-        requireLength(instruction.data, 12, "Transfer System");
-        if (!expected) throw new Error("Transaction refusée : transfert SOL inattendu en préparation.");
+        // Transfer : lamports u64 @4 (données exactement 12 octets).
+        if (instruction.data.length !== 12) throw new Error("Transaction refusée : longueur de données Transfer System inattendue.");
+        if (!expected || isSetup) throw new Error("Transaction refusée : transfert SOL inattendu en préparation.");
         const dest = instruction.keys[1];
         const lamports = readU64(instruction.data, 4);
         if (!dest || !isVaultDest(dest)) {
@@ -539,18 +622,37 @@ export function assertPreparedTransaction(
     }
 
     if (instruction.programId === ASSOCIATED_TOKEN_PROGRAM_ID) {
-      if (!expected) {
-        // Préparation ATA : le propriétaire du compte créé doit être le wallet.
-        if (instruction.keys[2] && instruction.keys[2] !== wallet) {
-          throw new Error("Transaction refusée : ATA créée pour un tiers en préparation.");
+      // Comptes ATA : [payeur, ata, propriétaire, mint, programme System, programme Token, ...]
+      if (instruction.data.length !== 0) {
+        throw new Error("Transaction refusée : données ATA inattendues.");
+      }
+      const [payer, ata, ownerKey, mintKey] = instruction.keys;
+      if (payer !== wallet || ownerKey !== wallet) {
+        throw new Error("Transaction refusée : payeur/propriétaire ATA différent du wallet.");
+      }
+      if (instruction.keys[4] !== undefined && instruction.keys[4] !== SYSTEM_PROGRAM_ID) {
+        throw new Error("Transaction refusée : programme System absent de la création ATA.");
+      }
+      if (instruction.keys[5] !== undefined && instruction.keys[5] !== TOKEN_PROGRAM_ID_BASE58) {
+        throw new Error("Transaction refusée : programme Token inattendu dans la création ATA.");
+      }
+      if (expected) {
+        const wantedAta = mintKey === expected.mintA ? expected.ataA : mintKey === expected.mintB ? expected.ataB : undefined;
+        if (!wantedAta || ata !== wantedAta) {
+          throw new Error("Transaction refusée : couple ATA/mint incohérent.");
         }
-      } else if (
-        instruction.keys[1] &&
-        expected.ataA &&
-        instruction.keys[1] !== expected.ataA &&
-        instruction.keys[1] !== expected.ataB
-      ) {
-        throw new Error("Transaction refusée : ATA inattendue.");
+      } else if (!ata || !mintKey) {
+        throw new Error("Transaction refusée : création ATA incomplète.");
+      }
+    }
+  }
+
+  // Cumuls par mint : tout transfert présent doit totaliser exactement le montant demandé pour ce mint.
+  if (expected) {
+    for (const [mint, total] of transferSums) {
+      const wanted = mint === expected.mintA ? expected.amountA : expected.amountB;
+      if (total !== wanted) {
+        throw new Error("Transaction refusée : total des transferts incohérent avec le montant demandé.");
       }
     }
   }
