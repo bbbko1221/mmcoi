@@ -8,17 +8,34 @@
  * Garde-fous (audit sécurité) :
  * - DEVNET_RPC_URL dédiée exigée (aucun repli sur SOLANA_RPC_URL) ; hostname
  *   Devnet ET genesis hash Devnet vérifiés — sinon BLOCKED, rien n'est envoyé.
- * - Keypair éphémère générée en mémoire : aucun secret existant, aucun secret
- *   imprimé (l'URL RPC complète n'est jamais journalisée).
+ * - DEVNET_RECOVERY_ADDRESS (clé PUBLIQUE) exigée avant tout financement :
+ *   le reliquat SOL du wallet éphémère est balayé vers cette adresse avant
+ *   que la keypair soit effacée (procédure d'arrêt, voir plus bas).
+ * - Keypair éphémères générées en mémoire : aucun secret existant, aucun
+ *   secret imprimé (l'URL RPC complète n'est jamais journalisée).
  * - Un seul airdrop borné (2 SOL) ; montants pool fixes et plafonnés ;
  *   mintB verrouillé sur WSOL ; createPoolFee plafonné.
  * - Historique écrit dans un répertoire temporaire (cwd isolé) : le vrai
  *   ./data/tokens.json est haché avant/après et doit rester inchangé.
- * - Aucun nettoyage on-chain : mint/pool éphémères abandonnés sur Devnet,
- *   leurs adresses publiques sont journalisées pour traçabilité.
+ *
+ * Cycle de vie des keypairs et procédure d'arrêt :
+ * - payer : générée après les gardes cluster/recovery, utilisée jusqu'à la
+ *   fin du run, puis balayage du reliquat → relecture du solde → effacement
+ *   (wipeKeypair) seulement si solde nul ou ≤ frais de base. Si le balayage
+ *   échoue (recovery absente/injoignable, RPC KO), le run sort en FAIL avec
+ *   le solde restant journalisé : les fonds Devnet restants sont alors
+ *   inaccessibles après sortie (la keypair ne survit pas au processus) —
+ *   d'où l'obligation de recovery AVANT financement.
+ * - mintKeypair : générée juste avant la création du mint, effacée dès sa
+ *   confirmation (aucun usage ultérieur).
+ * - Un premier SIGINT/SIGTERM demande un arrêt propre (boucle d'attente et
+ *   recovery s'interrompent proprement) ; un second abandonne explicitement
+ *   le balayage — abandon tracé dans le rapport `recovery`.
+ * - Aucun nettoyage on-chain des comptes créés (mint, ATA, pool) : seuls les
+ *   lamports libres du compte système du payer sont récupérés.
  *
  * Usage :
- *   # dans .env.local : DEVNET_RPC_URL=https://devnet.helius-rpc.com/?api-key=...
+ *   # dans .env.local : DEVNET_RPC_URL=... et DEVNET_RECOVERY_ADDRESS=<pubkey Devnet>
  *   npm run test:devnet-pool
  *   npm run test:devnet-pool -- --wait-for-funding
  *     (si le faucet est fermé : le script affiche le wallet éphémère public et
@@ -32,7 +49,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 
 import { clusterFromRpcUrl, cpmmProgramForCluster } from "../src/lib/cluster";
 import { confirmSignature, signatureFailureStatus } from "../src/lib/confirmSignature";
@@ -51,6 +68,12 @@ const AIRDROP_LAMPORTS = 2_000_000_000;
 const MIN_BALANCE_LAMPORTS = 500_000_000;
 const MAX_CREATE_FEE_LAMPORTS = 200_000_000;
 const BALANCE_BUFFER_LAMPORTS = 50_000_000;
+/** Plafond structurel System du mode pool (amountB + 100M, voir liquidityTx) : marge exigée en plus. */
+const SYSTEM_OUT_HEADROOM_LAMPORTS = 100_000_000;
+/** Porte de solde avant un envoi de setup ATA (plafond setup 10M + frais). */
+const SETUP_MIN_BALANCE_LAMPORTS = 11_000_000;
+const SWEEP_FEE_LAMPORTS = 5_000;
+const SWEEP_MAX_ATTEMPTS = 6;
 const AMOUNT_A_RAW = "100000000"; // 100 tokens (mint éphémère : supply 1000, 6 décimales)
 const AMOUNT_B_LAMPORTS = "10000000"; // 0,01 SOL
 
@@ -78,10 +101,17 @@ const WAIT_FOR_FUNDING = process.argv.includes("--wait-for-funding");
 const FUNDING_WAIT_MS = 15 * 60_000;
 const FUNDING_WALLET_FILE = path.join(tmpdir(), "token-studio-devnet-pool-wallet.txt");
 
+type CleanupResult = {
+  recovered: boolean;
+  remainingLamports: number | null;
+  sweptLamports: number;
+  signature: string | null;
+};
+
 class StepFailure extends Error {
   constructor(
     readonly step: Step,
-    readonly status: Exclude<StepStatus, "PASS">,
+    readonly status: Exclude<StepStatus, "PASS" | "WAITING">,
     readonly detail: Record<string, unknown>,
   ) {
     super(`${step}: ${status}`);
@@ -110,6 +140,27 @@ async function sha256File(filePath: string): Promise<string | null> {
   }
 }
 
+/**
+ * Efface la copie canonique interne du secret. Limite JS assumée : le getter
+ * public de web3.js retourne une copie (y faire fill(0) serait sans effet sur
+ * l'original) et les copies transitoires de partialSign ne sont pas effaçables.
+ */
+function wipeKeypair(kp: Keypair | null): void {
+  if (!kp) return;
+  try {
+    (kp as unknown as { _keypair?: { secretKey?: Uint8Array } })._keypair?.secretKey?.fill(0);
+  } catch {
+    // copie interne inaccessible : l'effacement reste best-effort
+  }
+  try {
+    kp.secretKey.fill(0);
+  } catch {
+    // idem
+  }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 function toLike(tx: Transaction) {
   return {
     feePayer: tx.feePayer?.toBase58() ?? null,
@@ -130,6 +181,133 @@ async function main(): Promise<void> {
   let currentStep: Step = STEP_SETUP;
   const reported = new Set<string>();
 
+  // Références relevées AVANT le try : le filet de sortie (recovery + wipe)
+  // doit pouvoir les atteindre sur tous les chemins, y compris les échecs.
+  let connection: Connection | null = null;
+  let payerRef: Keypair | null = null;
+  let mintRef: Keypair | null = null;
+  let recovery: PublicKey | null = null;
+  let funded = false;
+  let cleanupDone = false;
+  let cleanupResult: CleanupResult = { recovered: true, remainingLamports: 0, sweptLamports: 0, signature: null };
+  let abortRequested = false;
+  let abandonCleanup = false;
+
+  const onSignal = () => {
+    if (!abortRequested) {
+      abortRequested = true;
+      report("recovery", "WAITING", { reason: "signal reçu : arrêt propre demandé (recovery puis sortie)" });
+    } else {
+      abandonCleanup = true;
+    }
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+
+  /**
+   * Procédure d'arrêt unique : ne retourne recovered=true que si le solde du
+   * payer est nul (ou ≤ frais de base) APRÈS balayage confirmé vers recovery.
+   * N'efface la keypair payer qu'après cette confirmation (sinon l'effacement
+   * se fait en dernier filet dans le finally, abandon explicitement journalisé).
+   */
+  const recoverAndWipe = async (reason: string): Promise<CleanupResult> => {
+    if (cleanupDone) return cleanupResult;
+    cleanupDone = true;
+    const result: CleanupResult = { recovered: false, remainingLamports: null, sweptLamports: 0, signature: null };
+    cleanupResult = result;
+    if (!payerRef || !connection) {
+      result.recovered = true;
+      result.remainingLamports = 0;
+      return result;
+    }
+    const payer = payerRef;
+    const wallet = payer.publicKey.toBase58();
+    const readBalance = async (): Promise<number | null> => {
+      try {
+        return await connection!.getBalance(payer.publicKey);
+      } catch {
+        return null;
+      }
+    };
+
+    let balance = await readBalance();
+    if (balance !== null && balance <= SWEEP_FEE_LAMPORTS) {
+      result.recovered = true;
+      result.remainingLamports = balance;
+      report("recovery", "PASS", { wallet, reason, finalBalanceLamports: balance });
+      wipeKeypair(payerRef);
+      return result;
+    }
+    if (!recovery) {
+      report("recovery", "BLOCKED", {
+        wallet,
+        reason: `aucune adresse de recovery configurée après ${reason} — reliquat inaccessible après sortie`,
+        finalBalanceLamports: balance,
+      });
+      result.remainingLamports = balance;
+      return result;
+    }
+    const recoveryInfo = await connection.getAccountInfo(recovery).catch(() => null);
+    if (recovery.equals(payer.publicKey) || (recoveryInfo && !recoveryInfo.owner.equals(SystemProgram.programId))) {
+      report("recovery", "BLOCKED", { wallet, reason: "adresse de recovery invalide (même compte ou non-système)" });
+      result.remainingLamports = balance;
+      return result;
+    }
+
+    for (let attempt = 1; attempt <= SWEEP_MAX_ATTEMPTS && !abandonCleanup; attempt += 1) {
+      balance = await readBalance();
+      if (balance === null) {
+        report("recovery", "BLOCKED", { wallet, reason: `RPC illisible (tentative ${attempt})` });
+        await sleep(5_000);
+        continue;
+      }
+      if (balance <= SWEEP_FEE_LAMPORTS) break;
+      try {
+        const amount = balance - SWEEP_FEE_LAMPORTS;
+        const tx = new Transaction({
+          feePayer: payer.publicKey,
+          recentBlockhash: (await connection.getLatestBlockhash("confirmed")).blockhash,
+        }).add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: recovery, lamports: amount }));
+        tx.partialSign(payer);
+        const sig = await connection.sendRawTransaction(tx.serialize(), {
+          skipPreflight: false,
+          maxRetries: 5,
+        });
+        await confirmSignature(connection, sig, { timeoutMs: 60_000 });
+        result.sweptLamports += amount;
+        result.signature = sig;
+        balance = await readBalance();
+      } catch (error) {
+        report("recovery", "BLOCKED", { wallet, reason: `tentative ${attempt} : ${safeError(error)}` });
+        await sleep(5_000);
+        balance = await readBalance();
+      }
+    }
+
+    result.remainingLamports = balance;
+    result.recovered = balance !== null && balance <= SWEEP_FEE_LAMPORTS;
+    if (result.recovered) {
+      report("recovery", "PASS", {
+        wallet,
+        reason,
+        recovery: recovery.toBase58(),
+        sweptLamports: result.sweptLamports,
+        signature: result.signature,
+        finalBalanceLamports: balance,
+      });
+      wipeKeypair(payerRef);
+    } else {
+      report("recovery", "BLOCKED", {
+        wallet,
+        reason: abandonCleanup
+          ? "balayage abandonné explicitement par un second signal"
+          : `reliquat non récupéré après ${SWEEP_MAX_ATTEMPTS} tentatives — fonds inaccessibles après sortie`,
+        finalBalanceLamports: balance,
+      });
+    }
+    return result;
+  };
+
   const failRest = (fromStep: Step, reason: string) => {
     for (const step of ALL_STEPS.slice(ALL_STEPS.indexOf(fromStep))) {
       if (!reported.has(step)) {
@@ -140,7 +318,7 @@ async function main(): Promise<void> {
   };
 
   try {
-    // ---------- 0-setup : garde Devnet, financement éphémère, mint éphémère ----------
+    // ---------- 0-setup : gardes cluster/recovery, financement, mint éphémère ----------
     const rpcUrl = process.env.DEVNET_RPC_URL?.trim();
     if (!rpcUrl) {
       throw new StepFailure(STEP_SETUP, "BLOCKED", {
@@ -152,11 +330,23 @@ async function main(): Promise<void> {
         reason: "hostname RPC non classé Devnet — refus fail-closed",
       });
     }
+    const rawRecovery = process.env.DEVNET_RECOVERY_ADDRESS?.trim();
+    if (!rawRecovery) {
+      throw new StepFailure(STEP_SETUP, "BLOCKED", {
+        reason:
+          "DEVNET_RECOVERY_ADDRESS requise avant tout financement (clé publique de récupération du reliquat)",
+      });
+    }
+    try {
+      recovery = new PublicKey(rawRecovery);
+    } catch {
+      throw new StepFailure(STEP_SETUP, "BLOCKED", { reason: "DEVNET_RECOVERY_ADDRESS invalide" });
+    }
     // Les handlers prepare/verify lisent SOLANA_RPC_URL côté serveur : on l'aligne
     // explicitement sur le RPC Devnet validé (jamais l'inverse).
     process.env.SOLANA_RPC_URL = rpcUrl;
     const rpcHost = new URL(rpcUrl).hostname;
-    const connection = new Connection(rpcUrl, "confirmed");
+    connection = new Connection(rpcUrl, "confirmed");
     const genesisHash = await connection.getGenesisHash();
     if (genesisHash !== DEVNET_GENESIS_HASH) {
       throw new StepFailure(STEP_SETUP, "BLOCKED", {
@@ -166,55 +356,65 @@ async function main(): Promise<void> {
     }
 
     const payer = Keypair.generate();
-    const mintKeypair = Keypair.generate();
+    payerRef = payer;
+    if (recovery.equals(payer.publicKey)) {
+      throw new StepFailure(STEP_SETUP, "BLOCKED", {
+        reason: "l'adresse de recovery est le wallet éphémère lui-même (collision) — relancer",
+      });
+    }
     let balance = await connection.getBalance(payer.publicKey);
     if (balance < MIN_BALANCE_LAMPORTS) {
       let airdropError: unknown = null;
       try {
         const airdropSig = await connection.requestAirdrop(payer.publicKey, AIRDROP_LAMPORTS);
         await confirmSignature(connection, airdropSig, { timeoutMs: 60_000 });
-        balance = await connection.getBalance(payer.publicKey);
       } catch (error) {
         airdropError = error;
       }
+      // Relecture systématique : un airdrop peut avoir atterri malgré l'erreur remontée.
+      balance = await connection.getBalance(payer.publicKey).catch(() => balance);
       if (balance < MIN_BALANCE_LAMPORTS && WAIT_FOR_FUNDING) {
         // Financement manuel opérateur : seule l'adresse PUBLIQUE est écrite
         // (fichier tmp relais pour l'humain), la keypair reste en mémoire.
+        funded = true; // des fonds peuvent arriver : recovery obligatoire dès maintenant
         await writeFile(FUNDING_WALLET_FILE, payer.publicKey.toBase58(), "utf8").catch(() => undefined);
         report(STEP_SETUP, "WAITING", {
           wallet: payer.publicKey.toBase58(),
           reason:
-            "faucet Devnet indisponible — envoyez ≥ 0,5 SOL Devnet à ce wallet éphémère (ex. Phantom) ; reprise automatique",
+            "faucet Devnet indisponible — envoyez ≥ 0,5 SOL Devnet à ce wallet éphémère (ex. Phantom) ; reprise automatique, reliquat balayé vers recovery à la sortie",
           airdropError: safeError(airdropError),
           waitMinutes: FUNDING_WAIT_MS / 60_000,
         });
         const deadline = Date.now() + FUNDING_WAIT_MS;
-        while (Date.now() < deadline && balance < MIN_BALANCE_LAMPORTS) {
-          await new Promise((resolve) => setTimeout(resolve, 5_000));
-          balance = await connection.getBalance(payer.publicKey);
+        while (Date.now() < deadline && balance < MIN_BALANCE_LAMPORTS && !abortRequested) {
+          await sleep(5_000);
+          balance = await connection.getBalance(payer.publicKey).catch(() => balance);
         }
+        // Relecture finale : un financement arrivé entre le dernier poll et l'échéance compte.
+        balance = await connection.getBalance(payer.publicKey).catch(() => balance);
       }
       if (balance < MIN_BALANCE_LAMPORTS) {
         throw new StepFailure(STEP_SETUP, "BLOCKED", {
           wallet: payer.publicKey.toBase58(),
-          reason: `airdrop unique échoué et financement manuel absent : ${safeError(airdropError)}`,
+          reason: abortRequested
+            ? "arrêt demandé avant financement complet"
+            : `airdrop unique échoué et financement manuel absent : ${safeError(airdropError)}`,
+          balanceLamports: balance,
         });
       }
     }
-    if (balance < MIN_BALANCE_LAMPORTS) {
-      throw new StepFailure(STEP_SETUP, "BLOCKED", {
-        wallet: payer.publicKey.toBase58(),
-        reason: "solde insuffisant après airdrop",
-        balanceLamports: balance,
-      });
-    }
+    funded = true;
+    // Le seuil est franchi : le fichier relais n'a plus lieu d'exister.
+    await rm(FUNDING_WALLET_FILE, { force: true }).catch(() => undefined);
 
     const amountProblem = validatePoolAmounts(AMOUNT_A_RAW, AMOUNT_B_LAMPORTS);
     if (amountProblem) {
-      throw new StepFailure(STEP_SETUP, "FAIL", { reason: amountProblem });
+      throw new StepFailure(STEP_SETUP, "FAIL", { wallet: payer.publicKey.toBase58(), reason: amountProblem });
     }
 
-    // Mint éphémère (même constructeur que l'UI, supply fixe, ATA du payer fourni).
+    // Mint éphémère : keypair générée à la dernière minute, effacée après confirmation.
+    const mintKeypair = Keypair.generate();
+    mintRef = mintKeypair;
     const built = await buildCreateTokenTransaction({
       connection,
       payer: payer.publicKey,
@@ -250,6 +450,8 @@ async function main(): Promise<void> {
     });
     await confirmSignature(connection, mintSig);
     const mintPub = new PublicKey(built.mintAddress);
+    wipeKeypair(mintKeypair); // plus aucun usage après confirmation
+    mintRef = null;
     report(STEP_SETUP, "PASS", {
       rpcHost,
       genesisHash,
@@ -284,17 +486,25 @@ async function main(): Promise<void> {
     const sendValidatedQuiet = async (encoded: string, expected: ExpectedPool): Promise<string> => {
       const tx = Transaction.from(Buffer.from(encoded, "base64"));
       assertPreparedTransaction(toLike(tx), walletBase58, expected);
-      const sim = await simulateTransaction(connection, tx);
+      const sim = await simulateTransaction(connection!, tx);
       if (!sim.ok) throw new Error(`simulation setup échouée : ${sim.error ?? "erreur inconnue"}`);
+      const setupBalance = await connection!.getBalance(payer.publicKey).catch(() => 0);
+      if (setupBalance < SETUP_MIN_BALANCE_LAMPORTS) {
+        throw new StepFailure(STEP_PREPARATION, "BLOCKED", {
+          reason: "solde insuffisant avant envoi du setup ATA",
+          balanceLamports: setupBalance,
+          requiredLamports: SETUP_MIN_BALANCE_LAMPORTS,
+        });
+      }
       const validatedMessage = tx.serializeMessage();
       tx.partialSign(payer);
       assertPreparedTransaction(toLike(tx), walletBase58, expected);
       assertTransactionMessageUnchanged(validatedMessage, tx.serializeMessage());
-      const sig = await connection.sendRawTransaction(tx.serialize(), {
+      const sig = await connection!.sendRawTransaction(tx.serialize(), {
         skipPreflight: false,
         maxRetries: 5,
       });
-      await confirmSignature(connection, sig);
+      await confirmSignature(connection!, sig);
       return sig;
     };
 
@@ -352,10 +562,13 @@ async function main(): Promise<void> {
       throw new StepFailure(STEP_PREPARATION, "FAIL", { reason: "feeConfigId absent de la préparation" });
     }
     const balanceBeforePool = await connection.getBalance(payer.publicKey);
-    const requiredBalance = Number(AMOUNT_B_LAMPORTS) + createPoolFee + BALANCE_BUFFER_LAMPORTS;
+    // Exigence dérivée du plafond structurel : sorties System ≤ amountB + 100M,
+    // plus createPoolFee, plus tampon frais réseau/priorité.
+    const requiredBalance =
+      Number(AMOUNT_B_LAMPORTS) + SYSTEM_OUT_HEADROOM_LAMPORTS + createPoolFee + BALANCE_BUFFER_LAMPORTS;
     if (balanceBeforePool < requiredBalance) {
       throw new StepFailure(STEP_PREPARATION, "BLOCKED", {
-        reason: "solde insuffisant pour amountB + createPoolFee + tampon",
+        reason: "solde insuffisant pour amountB + marge System + createPoolFee + tampon",
         balanceLamports: balanceBeforePool,
         requiredLamports: requiredBalance,
       });
@@ -433,6 +646,16 @@ async function main(): Promise<void> {
       });
     }
     report(STEP_SIMULATION, "PASS", { unitsConsumed: simulation.unitsConsumed ?? null });
+    reported.add(STEP_SIMULATION);
+    // Relecture juste avant signature : le solde n'a pas dû bouger depuis la porte préparation.
+    const balanceBeforeSign = await connection.getBalance(payer.publicKey).catch(() => 0);
+    if (balanceBeforeSign < requiredBalance) {
+      throw new StepFailure(STEP_SIMULATION, "BLOCKED", {
+        reason: "solde devenu insuffisant avant signature",
+        balanceLamports: balanceBeforeSign,
+        requiredLamports: requiredBalance,
+      });
+    }
 
     // ---------- 3-signature ----------
     currentStep = STEP_SIGNATURE;
@@ -453,6 +676,7 @@ async function main(): Promise<void> {
       throw new StepFailure(STEP_SIGNATURE, "FAIL", { reason: "signature du payeur absente après partialSign" });
     }
     report(STEP_SIGNATURE, "PASS", { messageSha256: sha256Hex(validatedMessage) });
+    reported.add(STEP_SIGNATURE);
 
     // ---------- 4-envoi ----------
     currentStep = STEP_ENVOI;
@@ -481,6 +705,7 @@ async function main(): Promise<void> {
       explorer: `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
       ...(historyAppendError ? { historyAppendError } : {}),
     });
+    reported.add(STEP_ENVOI);
 
     // ---------- 5-confirmation ----------
     currentStep = STEP_CONFIRMATION;
@@ -506,6 +731,7 @@ async function main(): Promise<void> {
       slot,
     }).catch(() => undefined);
     report(STEP_CONFIRMATION, "PASS", { signature, slot });
+    reported.add(STEP_CONFIRMATION);
 
     // ---------- 6-vérification indépendante ----------
     currentStep = STEP_VERIFICATION;
@@ -575,15 +801,28 @@ async function main(): Promise<void> {
     });
     reported.add(STEP_HISTORIQUE);
 
-    const allPass = ALL_STEPS.every((step) => step === STEP_VERIFICATION || reported.has(step));
-    if (!allPass || verifyResponse.status !== 200 || verifyBody.verified !== true) {
-      report("overall", "FAIL", { tmpDir });
+    // ---------- Arrêt propre : recovery AVANT destruction de la keypair ----------
+    const cleanup = await recoverAndWipe("succès des 7 étapes");
+    const stepsPass =
+      ALL_STEPS.every((step) => reported.has(step)) &&
+      verifyResponse.status === 200 &&
+      verifyBody.verified === true;
+    if (!stepsPass || !cleanup.recovered) {
+      report("overall", "FAIL", {
+        tmpDir: tmpDir ?? undefined,
+        cleanup,
+        reason: !cleanup.recovered
+          ? "reliquat non récupéré : keypair effacée à la sortie, solde restant inaccessible"
+          : "une étape n'est pas en PASS",
+      });
       process.exitCode = 1;
       return;
     }
-    report("overall", "PASS", { signature, poolId: poolId.toBase58(), slot });
+    report("overall", "PASS", { signature, poolId: poolId.toBase58(), slot, cleanup });
     if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   } catch (error) {
+    // Recovery tentée AVANT tout rapport final de sortie, sur tous les chemins d'échec.
+    const cleanup = funded || payerRef ? await recoverAndWipe("échec du protocole").catch(() => cleanupResult) : cleanupResult;
     if (error instanceof StepFailure) {
       if (!reported.has(error.step)) {
         report(error.step, error.status, error.detail);
@@ -595,9 +834,17 @@ async function main(): Promise<void> {
       reported.add(currentStep);
       failRest(currentStep, "arrêt après erreur inattendue");
     }
-    report("overall", "FAIL", { tmpDir: tmpDir ?? undefined });
+    report("overall", "FAIL", { tmpDir: tmpDir ?? undefined, cleanup });
     process.exitCode = 1;
   } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    // Filet de sécurité : si un chemin a contourné catch/succès, recovery d'abord.
+    if (!cleanupDone && payerRef) {
+      await recoverAndWipe("filet de sortie").catch(() => undefined);
+    }
+    wipeKeypair(payerRef);
+    wipeKeypair(mintRef);
     await rm(FUNDING_WALLET_FILE, { force: true }).catch(() => undefined);
     process.chdir(repoCwd);
   }

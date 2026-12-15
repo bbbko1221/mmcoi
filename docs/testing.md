@@ -13,7 +13,7 @@
 | `npm run test:pump-build` | Construction Pump.fun | **Oui** (lecture RPC) |
 | `npm run test:raydium-pool` | Construction du pool Raydium | **Oui** (lecture RPC) |
 | `npm run test:devnet -- --build-only` | Construction SPL validée | **Oui** (lecture RPC) |
-| `npm run test:devnet-pool` | **Protocole Devnet complet en 7 étapes** (préparation, simulation, signature, envoi, confirmation, vérification, historique isolé) via `scripts/devnet-pool-e2e.ts` : `DEVNET_RPC_URL` dédiée exigée, genesis hash vérifié, keypair éphémère, un seul airdrop borné (ou `-- --wait-for-funding` : attente d'un financement manuel Devnet), sortie JSONL PASS/FAIL/BLOCKED par étape | **Oui** (envois Devnet) |
+| `npm run test:devnet-pool` | **Protocole Devnet complet en 7 étapes** (préparation, simulation, signature, envoi, confirmation, vérification, historique isolé) via `scripts/devnet-pool-e2e.ts` : `DEVNET_RPC_URL` dédiée + `DEVNET_RECOVERY_ADDRESS` (publique) exigées avant tout financement, genesis hash vérifié, keypairs éphémères effacées après balayage du reliquat vers recovery, un seul airdrop borné (ou `-- --wait-for-funding` : attente d'un financement manuel Devnet), sortie JSONL PASS/FAIL/BLOCKED par étape | **Oui** (envois Devnet) |
 
 Les scripts réseau sont des **diagnostics manuels** : ils ne font pas partie de la CI.
 `npm test` et `npm run test:backtest` sont déterministes et hors ligne.

@@ -89,6 +89,24 @@ Limites assumées (audit transversal) :
 - **Dépendance au format SDK** : longueur de données (32 o), positions de comptes et
   permissions correspondent au SDK épinglé. Toute mise à jour Raydium/web3.js exige de
   re-vérifier les fixtures (dont `tests/fixtures/raydium-pool.json`) avant déploiement.
+- **Protocole Devnet (`scripts/devnet-pool-e2e.ts`) — cycle de vie des keypairs** :
+  wallet éphémère et mint éphémère générés en mémoire, secrets jamais journalisés
+  ni sérialisés (seules les clés publiques sont écrites, y compris dans le fichier
+  relais temporaire de financement, supprimé dès le seuil franchi). Procédure
+  d'arrêt : le reliquat SOL du payer est balayé vers `DEVNET_RECOVERY_ADDRESS`
+  (clé publique requise **avant** tout financement), le solde est relu, et la
+  keypair n'est effacée (`secretKey.fill(0)` sur la copie interne web3.js) qu'après
+  confirmation d'un solde nul ou ≤ frais de base ; la keypair du mint est effacée
+  dès la confirmation du mint. Si le balayage échoue, le run sort en FAIL avec le
+  solde restant journalisé — les fonds Devnet résiduels sont alors inaccessibles
+  après sortie du processus, d'où l'obligation de recovery. Un premier
+  SIGINT/SIGTERM demande l'arrêt propre, un second abandonne explicitement le
+  balayage (tracé). Portes de solde : relecture après airdrop (même en erreur) et
+  après attente manuelle, seuil avant setup ATA, exigence
+  `amountB + marge System (100M) + createPoolFee + tampon` avant préparation et
+  relecture avant signature — un solde insuffisant bloque avant tout envoi.
+  Le run `BLOCKED` observé (faucet fermé, attente expirée) valide uniquement
+  l'arrêt propre et la gestion d'erreur, pas le scénario nominal.
 - La préparation retourne une transaction CPMM unique (legacy) ; une transaction de
   setup ATA séparée précède si nécessaire. Si le SDK changeait ce contrat, le
   validateur (exactement 1 instruction CPMM par transaction) refuserait plutôt que
