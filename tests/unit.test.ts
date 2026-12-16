@@ -319,6 +319,40 @@ test("simulateTransaction : API moderne sigVerify:false, signature partielle du 
   assert.ok(versioned.signatures[mintIndex].some((b) => b !== 0));
 });
 
+test("readMint : lit les mints SPL classique ET Token-2022 (Pump.fun)", async () => {
+  const { Keypair: KP, PublicKey: PK } = await import("@solana/web3.js");
+  const { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } = await import("@solana/spl-token");
+  const { readMint } = await import("../src/lib/mintRead");
+
+  const mintBytes = Buffer.alloc(82);
+  mintBytes.writeBigUInt64LE(1_000_000n, 36); // supply @36
+  mintBytes[44] = 6; // decimals @44
+  mintBytes[45] = 1; // isInitialized @45
+  const mint = KP.generate().publicKey;
+  const fakeConnFor = (owner: InstanceType<typeof PK>) => ({
+    async getAccountInfo() {
+      return {
+        data: Buffer.from(mintBytes),
+        executable: false,
+        lamports: 1_461_600,
+        owner,
+        rentEpoch: 0,
+      };
+    },
+  });
+
+  const classic = await readMint(fakeConnFor(TOKEN_PROGRAM_ID) as never, mint);
+  assert.equal(classic.tokenProgram, "spl-token");
+  assert.equal(classic.info.decimals, 6);
+  assert.equal(classic.info.supply.toString(), "1000000");
+
+  const token2022 = await readMint(fakeConnFor(TOKEN_2022_PROGRAM_ID) as never, mint);
+  assert.equal(token2022.tokenProgram, "spl-token-2022");
+  assert.equal(token2022.info.decimals, 6);
+  assert.equal(token2022.info.supply.toString(), "1000000");
+  assert.equal(token2022.info.mintAuthority, null);
+});
+
 test("message post-signature : seul le recentBlockhash modifié est détecté et refusé", async () => {
   const { Transaction: Tx, SystemProgram, Keypair } = await import("@solana/web3.js");
   const payer = Keypair.generate();

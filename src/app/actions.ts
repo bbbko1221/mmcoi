@@ -80,7 +80,7 @@ export async function reconcileSubmittedAction(): Promise<LocalData> {
   if (submitted.length === 0) return data;
 
   const { Connection, PublicKey } = await import("@solana/web3.js");
-  const { getMint } = await import("@solana/spl-token");
+  const { readMint } = await import("@/lib/mintRead");
   const connection = new Connection(rpc, "confirmed");
   const nowIso = new Date().toISOString();
 
@@ -105,7 +105,7 @@ export async function reconcileSubmittedAction(): Promise<LocalData> {
       }
       if (item.kind === "tokens" && item.mint) {
         try {
-          await getMint(connection, new PublicKey(item.mint), "confirmed");
+          await readMint(connection, new PublicKey(item.mint));
           data = await updateLocalData(item.kind, item.key, {
             status: "confirmed",
             confirmedAt: nowIso,
