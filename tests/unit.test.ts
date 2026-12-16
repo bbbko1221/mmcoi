@@ -367,6 +367,44 @@ test("readMint : lit les mints SPL classique ET Token-2022 (Pump.fun)", async ()
   assert.equal(token2022.info.mintAuthority, null);
 });
 
+test("refreshTransactionBlockhash : hash rafraîchi et signature partielle du mint re-signée", async () => {
+  const { Keypair: KP, PublicKey: PK, SystemProgram: SP, Transaction: TX } = await import("@solana/web3.js");
+  const { refreshTransactionBlockhash } = await import("../src/lib/simulate");
+  const payer = KP.generate();
+  const mint = KP.generate();
+  const oldHash = KP.generate().publicKey.toBase58();
+  const newHash = KP.generate().publicKey.toBase58();
+  const tx = new TX({ feePayer: payer.publicKey, recentBlockhash: oldHash });
+  tx.add(
+    SP.createAccount({
+      fromPubkey: payer.publicKey,
+      newAccountPubkey: mint.publicKey,
+      lamports: 1_000_000,
+      space: 0,
+      programId: PK.default,
+    }),
+  );
+  tx.partialSign(mint);
+  const sigBefore = tx.signatures.find((s) => s.publicKey.equals(mint.publicKey))?.signature;
+  assert.ok(sigBefore && sigBefore.some((b) => b !== 0));
+
+  const fakeConnection = {
+    async getLatestBlockhash() {
+      return { blockhash: newHash, lastValidBlockHeight: 1 };
+    },
+  };
+  await refreshTransactionBlockhash(fakeConnection as never, tx, [mint]);
+  assert.equal(tx.recentBlockhash, newHash);
+  const sigAfter = tx.signatures.find((s) => s.publicKey.equals(mint.publicKey))?.signature;
+  assert.ok(sigAfter && sigAfter.some((b) => b !== 0));
+  // Re-signé pour le nouveau message : la signature a changé avec le blockhash.
+  assert.notDeepEqual([...sigAfter], [...sigBefore]);
+  // Sans signataire local : seul le hash change, aucune signature requise.
+  const tx2 = new TX({ feePayer: payer.publicKey, recentBlockhash: oldHash });
+  await refreshTransactionBlockhash(fakeConnection as never, tx2);
+  assert.equal(tx2.recentBlockhash, newHash);
+});
+
 test("message post-signature : seul le recentBlockhash modifié est détecté et refusé", async () => {
   const { Transaction: Tx, SystemProgram, Keypair } = await import("@solana/web3.js");
   const payer = Keypair.generate();

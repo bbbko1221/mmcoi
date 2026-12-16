@@ -6,7 +6,7 @@ import { useSolanaWallet } from "@/hooks/useSolanaWallet";
 import { useUserData } from "@/hooks/useUserData";
 import { rpcEndpoint } from "@/lib/clientRpc";
 import { confirmSignature } from "@/lib/confirmSignature";
-import { formatSimulation, simulateTransaction } from "@/lib/simulate";
+import { formatSimulation, refreshTransactionBlockhash, simulateTransaction } from "@/lib/simulate";
 import { byteLength, validateTokenForm } from "@/lib/validation";
 import type { AppConfig, TokenFormValues, TokenOptions, UploadResult } from "@/lib/types";
 
@@ -172,6 +172,10 @@ export function CreateTokenForm() {
       if (!simulation.ok) {
         throw new Error(formatSimulation(simulation));
       }
+      // Blockhash frais au dernier moment (+ re-signature du mint) : la simulation
+      // de Phantom sur la transaction telle quelle ne doit pas échouer sur un
+      // hash vieilli pendant l'upload/revue.
+      await refreshTransactionBlockhash(connection, built.transaction, built.signers);
       const signed = await wallet.signTransaction(built.transaction);
       const signature = await connection.sendRawTransaction(signed.serialize(), {
         skipPreflight: false,

@@ -7,7 +7,7 @@ import { useSolanaWallet } from "@/hooks/useSolanaWallet";
 import { useUserData } from "@/hooks/useUserData";
 import { rpcEndpoint } from "@/lib/clientRpc";
 import { confirmSignature } from "@/lib/confirmSignature";
-import { formatSimulation, simulateTransaction } from "@/lib/simulate";
+import { formatSimulation, refreshTransactionBlockhash, simulateTransaction } from "@/lib/simulate";
 
 type Tweet = {
   id?: string;
@@ -308,6 +308,7 @@ export function XFeed() {
       });
       const simulation = await simulateTransaction(connection, built.transaction);
       if (!simulation.ok) throw new Error(formatSimulation(simulation));
+      await refreshTransactionBlockhash(connection, built.transaction, built.signers);
       const signed = await wallet.signTransaction(built.transaction);
       const signature = await connection.sendRawTransaction(signed.serialize(), { maxRetries: 5 });
 

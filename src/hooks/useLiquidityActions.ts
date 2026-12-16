@@ -13,7 +13,7 @@ import {
   validatePoolAmounts,
   type ExpectedPool,
 } from "@/lib/liquidityTx";
-import { formatSimulation, simulateTransaction } from "@/lib/simulate";
+import { formatSimulation, refreshTransactionBlockhash, simulateTransaction } from "@/lib/simulate";
 
 export type Notice = { tone: "info" | "success" | "error"; text: string };
 
@@ -121,6 +121,10 @@ export function useLiquidityActions(
           onConfirmFailed?: (signature: string, status: "failed" | "unknown") => Promise<void>,
         ): Promise<string> => {
           const transaction = Transaction.from(Buffer.from(encoded, "base64"));
+          // Blockhash frais dès la réception (la confirmation utilisateur a pu
+          // prendre du temps depuis la préparation serveur) : aucune signature
+          // locale à invalider ici, le wallet signe ensuite.
+          await refreshTransactionBlockhash(connection, transaction);
           const validatedLike = toLike(transaction);
           assertPreparedTransaction(validatedLike, wallet.address as string, expected);
           const simulation = await simulateTransaction(connection, transaction);

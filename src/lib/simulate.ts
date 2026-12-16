@@ -1,4 +1,9 @@
-import { VersionedTransaction, type Connection, type Transaction } from "@solana/web3.js";
+import {
+  VersionedTransaction,
+  type Connection,
+  type Keypair,
+  type Transaction,
+} from "@solana/web3.js";
 
 export type SimulationReport = {
   ok: boolean;
@@ -47,6 +52,29 @@ export async function simulateTransaction(
       error: error instanceof Error ? error.message.slice(0, 300) : "Simulation impossible.",
       logs: [],
     };
+  }
+}
+
+/**
+ * Rafraîchit le `recentBlockhash` juste avant la demande de signature wallet.
+ * Contexte : notre simulation remplace le blockhash côté RPC (toujours verte),
+ * mais Phantom simule la transaction TELLE QUELLE avec son propre nœud — un
+ * blockhash vieilli entre le build (après upload) et l'ouverture de Phantom
+ * fait échouer SA simulation (« Échec de la simulation ») alors que la nôtre
+ * passe. Rafraîchir au dernier moment réduit la fenêtre à quelques secondes.
+ * Les signataires déjà présents (clé du mint, signature partielle du builder)
+ * sont re-signés pour le nouveau message ; sans signataire local, aucun
+ * changement de signature n'a lieu (flux wallet seul, ex. pool préparé serveur).
+ */
+export async function refreshTransactionBlockhash(
+  connection: Connection,
+  transaction: Transaction,
+  signers: Keypair[] = [],
+): Promise<void> {
+  const { blockhash } = await connection.getLatestBlockhash("confirmed");
+  transaction.recentBlockhash = blockhash;
+  if (signers.length > 0) {
+    transaction.partialSign(...signers);
   }
 }
 
