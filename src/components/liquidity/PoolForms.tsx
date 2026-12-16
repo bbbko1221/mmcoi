@@ -6,8 +6,11 @@ export const DEX_LINKS = [
 
 const LAMPORTS_PER_SOL = 1_000_000_000;
 
+export type MintOption = { mint: string; label: string; isPumpfun: boolean };
+
 export function LiquidityCreateForm(props: {
   mintA: string;
+  mintOptions?: MintOption[];
   amountA: string;
   amountB: string;
   poolFeeLamports: number;
@@ -18,6 +21,8 @@ export function LiquidityCreateForm(props: {
   onAmountB: (value: string) => void;
   onSubmit: () => void;
 }) {
+  const options = props.mintOptions ?? [];
+  const selected = options.find((o) => o.mint === props.mintA);
   return (
     <div className="mt-5 rounded-xl border border-line bg-canvas/40 p-4">
       <h3 className="text-sm font-semibold">Nouveau pool Raydium CPMM (token / SOL)</h3>
@@ -25,7 +30,35 @@ export function LiquidityCreateForm(props: {
         Aucun marché OpenBook requis. Les transactions sont construites côté serveur, simulées, signées
         dans votre wallet, puis envoyées. Seuls les frais réseau et le dépôt initial sont payés.
       </p>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+      <label className="mt-4 flex flex-col gap-1" htmlFor="pool-mint-options">
+        <span className="text-xs text-muted">Coin créé localement (historique `./data/tokens.json`)</span>
+        <select
+          id="pool-mint-options"
+          className="field-base text-xs"
+          value={selected ? selected.mint : ""}
+          onChange={(e) => props.onMint(e.target.value)}
+          disabled={options.length === 0}
+        >
+          <option value="">{options.length === 0 ? "Aucun coin dans l'historique local" : "— choisir un coin créé —"}</option>
+          {options.map((option) => (
+            <option key={option.mint} value={option.mint}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        {options.length === 0 ? (
+          <span className="text-[11px] text-muted">
+            Créez d&apos;abord un token (« Créer un token » ou « Copier Pump.fun ») : il apparaîtra ici.
+          </span>
+        ) : null}
+        {selected?.isPumpfun ? (
+          <span className="text-[11px] leading-relaxed text-amber-200">
+            Token Token-2022 (Pump.fun) : la préparation de pool actuelle refuse ces mints. Pour créer un
+            pool, utilisez un token <strong>SPL classique</strong> créé via « Créer un token ».
+          </span>
+        ) : null}
+      </label>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1" htmlFor="pool-mint-a">
           <span className="text-xs text-muted">Mint du token (mint A)</span>
           <input

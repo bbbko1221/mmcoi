@@ -23,6 +23,35 @@ export function LiquidityManager() {
     userData.updatePool,
   );
 
+  // Coins créés localement (historique complet) pour remplir le mint A en un clic,
+  // étiquetés selon le wallet propriétaire et le programme (classique poolable /
+  // Token-2022 Pump.fun refusé par la préparation actuelle).
+  const ownMints = new Set(
+    userData.data.createdTokens.map((t) => String(t.tokenAddress ?? "")).filter(Boolean),
+  );
+  const mintOptions = userData.all.createdTokens.flatMap((t) => {
+    const mint = String(t.tokenAddress ?? "");
+    if (!mint) return [];
+    const walletOf = typeof t.wallet === "string" ? t.wallet : "";
+    const who = walletOf
+      ? wallet.address
+        ? ownMints.has(mint)
+          ? "ce wallet"
+          : "autre wallet"
+        : "wallet enregistré"
+      : "sans wallet";
+    const isPumpfun = t.isPumpfun === true;
+    return [
+      {
+        mint,
+        isPumpfun,
+        label: `${String(t.symbol ?? "?")} — ${String(t.name ?? mint)} · ${mint.slice(0, 6)}… · ${who} · ${
+          isPumpfun ? "Token-2022" : "SPL classique"
+        }`,
+      },
+    ];
+  });
+
   return (
     <section className="card-surface rounded-2xl p-6">
       <div className="flex flex-wrap gap-2">
@@ -61,6 +90,7 @@ export function LiquidityManager() {
       {tab === "create" ? (
         <LiquidityCreateForm
           mintA={mintA}
+          mintOptions={mintOptions}
           amountA={amountA}
           amountB={amountB}
           poolFeeLamports={actions.poolFeeLamports}
