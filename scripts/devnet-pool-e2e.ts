@@ -176,6 +176,8 @@ async function main(): Promise<void> {
     recovered: true,
     wiped: false,
     abandoned: false,
+    abandonedWithUnknownBalance: false,
+    recoveryAccountError: false,
     remainingLamports: 0,
     sweptLamports: 0,
     signature: null,
@@ -233,6 +235,8 @@ async function main(): Promise<void> {
         recovered: true,
         wiped: false,
         abandoned: false,
+        abandonedWithUnknownBalance: false,
+        recoveryAccountError: false,
         remainingLamports: 0,
         sweptLamports: 0,
         signature: null,
@@ -274,16 +278,36 @@ async function main(): Promise<void> {
         wallet,
         reason,
         remainingLamports: result.remainingLamports,
+        abandonedWithUnknownBalance: result.abandonedWithUnknownBalance,
+        recoveryAccountError: result.recoveryAccountError,
+        ...(result.abandonedWithUnknownBalance
+          ? {
+              warning:
+                "ABANDON CONFIRMÉ MAIS SOLDE INCONNU (RPC illisible) : la keypair reste CONSERVÉE tant que le solde n'est pas relu — aucun effacement dans cet état, perte potentielle non quantifiable",
+            }
+          : {}),
         detail:
           "keypair CONSERVÉE (jamais effacée avec un solde positif non récupéré) — processus maintenu en vie, nouvelle tentative dans 30 s. SIGINT: armer l'abandon; 2e SIGINT sous 10 s: abandon confirmé explicite.",
       });
-      await sleep(RECOVERY_RETRY_MS);
+      // L'attente elle-même est protégée : son échec éventuel est un échec de
+      // recovery (journalisé, retry immédiat), jamais une sortie de boucle.
+      try {
+        await sleep(RECOVERY_RETRY_MS);
+      } catch (error) {
+        report("recovery", "BLOCKED", {
+          wallet,
+          reason: `attente de retry échouée (traitée comme échec de recovery, retry immédiat) : ${safeError(error)}`,
+          remainingLamports: result.remainingLamports,
+        });
+      }
     }
     if (result.abandoned) {
       report("recovery", "BLOCKED", {
         wallet,
-        reason: "abandon confirmé par l'opérateur : keypair effacée avec solde restant inaccessible",
+        reason:
+          "abandon confirmé par l'opérateur à SOLDE POSITIF CONNU : keypair effacée, solde restant définitivement inaccessible (un abandon à solde inconnu n'efface jamais et maintient le processus en vie)",
         remainingLamports: result.remainingLamports,
+        abandonedWithUnknownBalance: result.abandonedWithUnknownBalance,
       });
     } else {
       report("recovery", "PASS", {

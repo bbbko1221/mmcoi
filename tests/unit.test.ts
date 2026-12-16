@@ -507,6 +507,7 @@ test("recovery éphémère : échecs répétés, confirmation indisponible, retr
     });
     assert.equal(r.recovered, false);
     assert.equal(r.abandoned, true);
+    assert.equal(r.abandonedWithUnknownBalance, false); // solde positif CONNU ici
     assert.equal(r.wiped, true);
     assert.equal(wiped.length, 1);
     assert.equal(conn.sendCalls, 0);
@@ -562,6 +563,81 @@ test("recovery éphémère : callbacks hostiles neutralisés, jamais d'exception
   assert.equal(conn.sendCalls, 6);
   assert.equal(wiped.length, 0);
   assert.deepEqual([...payer.secretKey], before);
+});
+
+test("recovery éphémère : abandon à solde inconnu conservé, erreur RPC recovery distinguée", async () => {
+  const { Keypair: KP, SystemProgram: SP } = await import("@solana/web3.js");
+  const noSleep = async () => undefined;
+  const spyWipe = () => {
+    const wiped: unknown[] = [];
+    return { wiped, wipe: ((kp: unknown) => { wiped.push(kp); }) as never };
+  };
+
+  // Abandon confirmé MAIS solde illisible (getBalance lève) : JAMAIS d'effacement,
+  // situation distinguée de l'abandon à solde positif connu.
+  {
+    const payer = KP.generate();
+    const before = [...payer.secretKey];
+    const conn = {
+      async getBalance(): Promise<number> {
+        throw new Error("RPC KO");
+      },
+      async getAccountInfo() {
+        return { owner: SP.programId };
+      },
+      async getLatestBlockhash() {
+        return { blockhash: KP.generate().publicKey.toBase58() };
+      },
+      async sendRawTransaction(): Promise<string> {
+        throw new Error("ne doit pas être appelé");
+      },
+    };
+    const { wiped, wipe } = spyWipe();
+    const r = await recoverEphemeralFunds({
+      payer, recovery: KP.generate().publicKey, connection: conn, sleep: noSleep,
+      confirm: async () => undefined, isAbandoned: () => true, wipe,
+    });
+    assert.equal(r.recovered, false);
+    assert.equal(r.abandoned, true);
+    assert.equal(r.abandonedWithUnknownBalance, true);
+    assert.equal(r.wiped, false);
+    assert.equal(r.remainingLamports, null);
+    assert.equal(wiped.length, 0);
+    assert.deepEqual([...payer.secretKey], before);
+  }
+  // getAccountInfo en erreur RPC : bloquée comme erreur (pas confondue avec un
+  // compte inexistant), aucun envoi, aucun effacement.
+  {
+    const payer = KP.generate();
+    const before = [...payer.secretKey];
+    let sends = 0;
+    const conn = {
+      async getBalance() {
+        return 1_000_000;
+      },
+      async getAccountInfo(): Promise<{ owner: InstanceType<typeof KP>["publicKey"] } | null> {
+        throw new Error("RPC KO");
+      },
+      async getLatestBlockhash() {
+        return { blockhash: KP.generate().publicKey.toBase58() };
+      },
+      async sendRawTransaction(): Promise<string> {
+        sends += 1;
+        return "fake-sig";
+      },
+    };
+    const { wiped, wipe } = spyWipe();
+    const r = await recoverEphemeralFunds({
+      payer, recovery: KP.generate().publicKey, connection: conn, sleep: noSleep,
+      confirm: async () => undefined, wipe,
+    });
+    assert.equal(r.recovered, false);
+    assert.equal(r.recoveryAccountError, true);
+    assert.equal(r.wiped, false);
+    assert.equal(sends, 0);
+    assert.equal(wiped.length, 0);
+    assert.deepEqual([...payer.secretKey], before);
+  }
 });
 
 test("confirmSignature : erreur non-429 propagée immédiatement", async () => {

@@ -109,9 +109,16 @@ Limites assumées (audit transversal) :
   `finalizeCleanup` ne sont pas enveloppés de `.catch()` absorbeurs. Pendant la recovery, le 1er signal arme un abandon
   explicite (avertissement + fenêtre de 10 s), le 2e signal dans la fenêtre le
   confirme — seul ce geste distinct autorise l'effacement avec solde positif,
-  tracé comme abandon. Limite résiduelle assumée : un kill dur du processus
-  perd la mémoire (keypair incluse) — d'où la recovery obligatoire avant
-  financement. Portes de solde : relecture après airdrop (même en erreur) et
+  tracé comme abandon. Distinctions explicites : un abandon confirmé **à solde
+  inconnu** (RPC illisible) n'efface jamais la keypair (`abandonedWithUnknownBalance`,
+  processus maintenu en vie pour relire le solde — perte potentielle signalée
+  comme non quantifiable) ; une erreur RPC sur `getAccountInfo` de la recovery
+  bloque la recovery comme erreur (`recoveryAccountError`) et n'est jamais
+  confondue avec un compte inexistant (légitime : le transfert le créera) ;
+  l'attente elle-même entre retries est protégée (son échec = échec de recovery
+  journalisé, retry immédiat, jamais une sortie de boucle). Limite résiduelle
+  assumée : un kill dur du processus perd la mémoire (keypair incluse) — d'où
+  la recovery obligatoire avant financement. Portes de solde : relecture après airdrop (même en erreur) et
   après attente manuelle, seuil avant setup ATA, exigence
   `amountB + marge System (100M) + createPoolFee + tampon` avant préparation et
   relecture avant signature — un solde insuffisant bloque avant tout envoi.

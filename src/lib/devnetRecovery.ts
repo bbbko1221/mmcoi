@@ -5,10 +5,20 @@ import { confirmSignature } from "./confirmSignature";
 export type CleanupResult = {
   /** Solde confirmé nul ou ≤ frais de base après balayage. */
   recovered: boolean;
-  /** La keypair a été effacée (recovered, ou abandon explicitement confirmé). */
+  /** La keypair a été effacée (recovered, ou abandon confirmé à solde connu). */
   wiped: boolean;
-  /** L'opérateur a confirmé l'abandon (second signal en fenêtre) avec solde positif. */
+  /** L'opérateur a confirmé l'abandon (second signal en fenêtre). */
   abandoned: boolean;
+  /**
+   * Abandon confirmé ALORS que le solde est illisible (RPC KO) : situation
+   * distincte de l'abandon à solde positif connu. Dans ce cas la keypair
+   * n'est JAMAIS effacée (wiped:false) — l'appelant maintient le processus
+   * en vie pour relire le solde ; l'abandon ne s'applique qu'une fois le
+   * solde connu.
+   */
+  abandonedWithUnknownBalance: boolean;
+  /** getAccountInfo a levé (erreur RPC), à distinguer d'un compte inexistant. */
+  recoveryAccountError: boolean;
   remainingLamports: number | null;
   sweptLamports: number;
   signature: string | null;
@@ -120,6 +130,8 @@ export async function recoverEphemeralFunds(opts: {
     recovered: false,
     wiped: false,
     abandoned: false,
+    abandonedWithUnknownBalance: false,
+    recoveryAccountError: false,
     remainingLamports: null,
     sweptLamports: 0,
     signature: null,
@@ -143,7 +155,16 @@ export async function recoverEphemeralFunds(opts: {
   if (!opts.recovery) {
     return result; // jamais d'effacement sans récupération confirmée
   }
-  const recoveryInfo = await opts.connection.getAccountInfo(opts.recovery).catch(() => null);
+  // Erreur RPC ≠ compte inexistant : une erreur de lecture bloque la recovery
+  // (propriétaire de la destination invérifiable), un compte absent est légitime
+  // (le transfert System le créera).
+  let recoveryInfo: { owner: PublicKey } | null = null;
+  try {
+    recoveryInfo = await opts.connection.getAccountInfo(opts.recovery);
+  } catch {
+    result.recoveryAccountError = true;
+    return result;
+  }
   if (
     opts.recovery.equals(opts.payer.publicKey) ||
     (recoveryInfo && !recoveryInfo.owner.equals(SystemProgram.programId))
@@ -195,9 +216,16 @@ export async function recoverEphemeralFunds(opts: {
   result.remainingLamports = balance;
   result.recovered = balance !== null && balance <= fee;
   result.abandoned = !result.recovered && safeAbandoned();
-  if (result.recovered || result.abandoned) {
-    // Seuls deux cas effacent : solde récupéré/confirmé nul, ou abandon
-    // explicitement confirmé par l'opérateur (second signal en fenêtre).
+  if (result.recovered) {
+    // Solde récupéré/confirmé nul : effacement autorisé.
+    result.wiped = tryWipe();
+  } else if (result.abandoned && balance === null) {
+    // Abandon confirmé MAIS solde inconnu (RPC illisible) : jamais d'effacement
+    // dans cet état. L'appelant maintient le processus en vie ; l'abandon ne
+    // s'appliquera qu'une fois le solde relu et connu.
+    result.abandonedWithUnknownBalance = true;
+  } else if (result.abandoned) {
+    // Abandon confirmé à solde positif CONNU : effacement autorisé et tracé.
     result.wiped = tryWipe();
   }
   return result;
