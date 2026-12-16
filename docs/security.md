@@ -102,7 +102,11 @@ Limites assumées (audit transversal) :
   rejetée, confirmation indisponible), le processus **reste en vie** et réessaie
   périodiquement : aucune sortie normale ne détruit la dernière clé permettant
   de récupérer un solde positif, et le `finally` du script n'efface jamais la
-  keypair payer lui-même. Pendant la recovery, le 1er signal arme un abandon
+  keypair payer lui-même. Toute exception inattendue pendant la recovery (y
+  compris dans les callbacks injectés, neutralisés par le module) est traitée
+  comme un échec de recovery — rapport `BLOCKED`/`WAITING`, keypair conservée,
+  retries — jamais comme une autorisation de sortie ; les appels à
+  `finalizeCleanup` ne sont pas enveloppés de `.catch()` absorbeurs. Pendant la recovery, le 1er signal arme un abandon
   explicite (avertissement + fenêtre de 10 s), le 2e signal dans la fenêtre le
   confirme — seul ce geste distinct autorise l'effacement avec solde positif,
   tracé comme abandon. Limite résiduelle assumée : un kill dur du processus

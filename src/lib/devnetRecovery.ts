@@ -79,7 +79,40 @@ export async function recoverEphemeralFunds(opts: {
   const maxAttempts = opts.maxAttempts ?? 6;
   const sleep = opts.sleep ?? defaultSleep;
   const wipe = opts.wipe ?? wipeKeypair;
-  const isAbandoned = opts.isAbandoned ?? (() => false);
+  // Callbacks hostiles neutralisés : une exception d'un callback (onAttemptFailure,
+  // isAbandoned, sleep, wipe injecté) ne doit jamais transformer un échec de
+  // recovery en sortie de processus — le module ne lève pas, il retourne un
+  // résultat d'échec explicite (recovered:false, wiped:false) que l'appelant
+  // traite en maintenant le processus en vie.
+  const safeAbandoned = (): boolean => {
+    try {
+      return !!opts.isAbandoned?.();
+    } catch {
+      return false;
+    }
+  };
+  const safeNotify: NonNullable<typeof opts.onAttemptFailure> = (info) => {
+    try {
+      opts.onAttemptFailure?.(info);
+    } catch {
+      // journalisation secondaire : jamais bloquante
+    }
+  };
+  const safeSleep = async (ms: number): Promise<void> => {
+    try {
+      await sleep(ms);
+    } catch {
+      // sommeil interrompu : la boucle de tentatives continue
+    }
+  };
+  const tryWipe = (): boolean => {
+    try {
+      wipe(opts.payer);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const confirm =
     opts.confirm ?? ((signature: string) => confirmSignature(opts.connection as never, signature, { timeoutMs: 60_000 }));
 
@@ -104,8 +137,7 @@ export async function recoverEphemeralFunds(opts: {
   result.remainingLamports = balance;
   if (balance !== null && balance <= fee) {
     result.recovered = true;
-    wipe(opts.payer);
-    result.wiped = true;
+    result.wiped = tryWipe();
     return result;
   }
   if (!opts.recovery) {
@@ -119,14 +151,14 @@ export async function recoverEphemeralFunds(opts: {
     return result;
   }
 
-  while (result.attempts < maxAttempts && !isAbandoned()) {
+  while (result.attempts < maxAttempts && !safeAbandoned()) {
     result.attempts += 1;
     balance = await readBalance();
     result.remainingLamports = balance;
     if (balance !== null && balance <= fee) break;
     if (balance === null) {
-      opts.onAttemptFailure?.({ attempt: result.attempts, error: new Error("RPC illisible"), balanceLamports: null });
-      await sleep(5_000);
+      safeNotify({ attempt: result.attempts, error: new Error("RPC illisible"), balanceLamports: null });
+      await safeSleep(5_000);
       continue;
     }
     try {
@@ -154,20 +186,19 @@ export async function recoverEphemeralFunds(opts: {
     } catch (error) {
       balance = await readBalance();
       result.remainingLamports = balance;
-      opts.onAttemptFailure?.({ attempt: result.attempts, error, balanceLamports: balance });
-      await sleep(5_000);
+      safeNotify({ attempt: result.attempts, error, balanceLamports: balance });
+      await safeSleep(5_000);
     }
   }
 
   balance = await readBalance();
   result.remainingLamports = balance;
   result.recovered = balance !== null && balance <= fee;
-  result.abandoned = !result.recovered && isAbandoned();
+  result.abandoned = !result.recovered && safeAbandoned();
   if (result.recovered || result.abandoned) {
     // Seuls deux cas effacent : solde récupéré/confirmé nul, ou abandon
     // explicitement confirmé par l'opérateur (second signal en fenêtre).
-    wipe(opts.payer);
-    result.wiped = true;
+    result.wiped = tryWipe();
   }
   return result;
 }

@@ -513,6 +513,57 @@ test("recovery éphémère : échecs répétés, confirmation indisponible, retr
   }
 });
 
+test("recovery éphémère : callbacks hostiles neutralisés, jamais d'exception ni d'effacement indu", async () => {
+  const { Keypair: KP, SystemProgram: SP } = await import("@solana/web3.js");
+  class FakeConn {
+    sendCalls = 0;
+    constructor(public balance: number) {}
+    async getBalance() {
+      return this.balance;
+    }
+    async getAccountInfo() {
+      return { owner: SP.programId };
+    }
+    async getLatestBlockhash() {
+      return { blockhash: KP.generate().publicKey.toBase58() };
+    }
+    async sendRawTransaction(): Promise<string> {
+      this.sendCalls += 1;
+      throw new Error("RPC KO");
+    }
+  }
+  const payer = KP.generate();
+  const before = [...payer.secretKey];
+  const conn = new FakeConn(1_000_000);
+  const wiped: unknown[] = [];
+  // onAttemptFailure, sleep et isAbandoned lèvent tous : le module doit
+  // retourner un échec explicite (jamais lever, jamais effacer le secret).
+  const r = await recoverEphemeralFunds({
+    payer,
+    recovery: KP.generate().publicKey,
+    connection: conn,
+    sleep: async () => {
+      throw new Error("sleep hostile");
+    },
+    confirm: async () => undefined,
+    isAbandoned: () => {
+      throw new Error("isAbandoned hostile");
+    },
+    onAttemptFailure: () => {
+      throw new Error("onAttemptFailure hostile");
+    },
+    wipe: ((kp: unknown) => {
+      wiped.push(kp);
+    }) as never,
+  });
+  assert.equal(r.recovered, false);
+  assert.equal(r.wiped, false);
+  assert.equal(r.attempts, 6);
+  assert.equal(conn.sendCalls, 6);
+  assert.equal(wiped.length, 0);
+  assert.deepEqual([...payer.secretKey], before);
+});
+
 test("confirmSignature : erreur non-429 propagée immédiatement", async () => {
   let calls = 0;
   const connection = {

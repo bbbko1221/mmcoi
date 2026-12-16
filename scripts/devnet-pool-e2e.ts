@@ -253,9 +253,23 @@ async function main(): Promise<void> {
         onAttemptFailure: ({ attempt, error, balanceLamports }) =>
           report("recovery", "BLOCKED", { wallet, attempt, reason: safeError(error), balanceLamports }),
       });
-    let result = await runOnce();
-    while (!result.recovered && !result.wiped) {
+    // Toute exception inattendue pendant la recovery est un ÉCHEC de recovery,
+    // jamais une autorisation de sortie : elle est journalisée, la keypair est
+    // conservée, et la boucle maintient le processus en vie avec retries.
+    let result: CleanupResult = { ...cleanupResult, recovered: false, wiped: false, abandoned: false };
+    for (;;) {
+      try {
+        result = await runOnce();
+      } catch (error) {
+        report("recovery", "BLOCKED", {
+          wallet,
+          reason: `exception inattendue pendant la recovery (traitée comme échec, retry à venir) : ${safeError(error)}`,
+          remainingLamports: result.remainingLamports,
+        });
+        result = { ...result, recovered: false, wiped: false, abandoned: false };
+      }
       cleanupResult = result;
+      if (result.recovered || result.wiped) break;
       report("recovery", "WAITING", {
         wallet,
         reason,
@@ -264,7 +278,6 @@ async function main(): Promise<void> {
           "keypair CONSERVÉE (jamais effacée avec un solde positif non récupéré) — processus maintenu en vie, nouvelle tentative dans 30 s. SIGINT: armer l'abandon; 2e SIGINT sous 10 s: abandon confirmé explicite.",
       });
       await sleep(RECOVERY_RETRY_MS);
-      result = await runOnce();
     }
     if (result.abandoned) {
       report("recovery", "BLOCKED", {
@@ -804,7 +817,7 @@ async function main(): Promise<void> {
     // Recovery AVANT tout rapport final : maintient le processus en vie (retries
     // périodiques, keypair conservée) tant que le reliquat n'est ni récupéré ni
     // explicitement abandonné par double signal confirmé.
-    const cleanup = funded || payerRef ? await finalizeCleanup("échec du protocole").catch(() => cleanupResult) : cleanupResult;
+    const cleanup = funded || payerRef ? await finalizeCleanup("échec du protocole") : cleanupResult;
     if (error instanceof StepFailure) {
       if (!reported.has(error.step)) {
         report(error.step, error.status, error.detail);
@@ -822,7 +835,11 @@ async function main(): Promise<void> {
     // Filet de sécurité AVANT le retrait des handlers : si un chemin a contourné
     // catch/succès, recovery complète (avec maintien en vie) d'abord.
     if (!cleanupDone && payerRef) {
-      await finalizeCleanup("filet de sortie").catch(() => undefined);
+      // Aucun catch ici non plus : finalizeCleanup ne lève pas (exceptions internes
+      // converties en échecs de recovery avec maintien en vie). Si elle levait
+      // malgré tout, l'exception se propagerait — jamais convertie en autorisation
+      // de sortie silencieuse avec un solde positif.
+      await finalizeCleanup("filet de sortie");
     }
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
