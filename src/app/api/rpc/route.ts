@@ -23,6 +23,9 @@ const ALLOWED_METHODS = new Set([
   "getSlot",
   "getHealth",
   "sendTransaction",
+  // Lecture seule (aucune mutation d'état) : requise par la simulation moderne
+  // des flux navigateur (copie Pump, token, pool) via simulateTransaction().
+  "simulateTransaction",
 ]);
 
 async function handler(request: Request) {

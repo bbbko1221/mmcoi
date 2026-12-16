@@ -29,6 +29,40 @@ test("rpc : méthode hors allowlist refusée en {error, code}", async () => {
   assert.match(body.error, /non autorisée/);
 });
 
+test("rpc : simulateTransaction autorisée et transmise au fournisseur", async () => {
+  process.env.SOLANA_RPC_URL = "https://rpc.example.test";
+  const originalFetch = globalThis.fetch;
+  let seenMethod = "";
+  globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { id?: number; method?: string };
+    seenMethod = body.method ?? "";
+    return new Response(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: body.id ?? null,
+        result: { context: { slot: 1 }, value: { err: null, logs: [], unitsConsumed: 42 } },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+  try {
+    const response = await rpcPost(
+      jsonRequest("http://127.0.0.1/api/rpc", {
+        jsonrpc: "2.0",
+        id: 7,
+        method: "simulateTransaction",
+        params: ["base64tx", { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true }],
+      }),
+    );
+    assert.equal(response.status, 200);
+    assert.equal(seenMethod, "simulateTransaction");
+    const body = (await response.json()) as { result: { value: { unitsConsumed: number } } };
+    assert.equal(body.result.value.unitsConsumed, 42);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("rpc : corps > 64 Ko refusé avant parsing", async () => {
   const big = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getHealth", params: ["x".repeat(70_000)] });
   const response = await rpcPost(jsonRequest("http://127.0.0.1/api/rpc", big));
