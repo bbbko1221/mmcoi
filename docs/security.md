@@ -24,6 +24,10 @@
   (jamais tronquée), allowlist de méthodes, lot ≤ 20.
 - Import d'image : allowlist d'hôtes exacte, HTTPS, `redirect: error`, lecture bornée à 4 Mio.
 - Fichiers locaux : segments validés (`uploads|metadata` + UUID), `nosniff`, cache `private`.
+- Historique local : les retraits d'entrées sont consignés AVANT suppression dans
+  `data/removals.jsonl` (append-only : date, clé, wallet/mint/tx publics) ; si le
+  journal ne peut pas être écrit, la suppression est abortée. Suppression locale
+  uniquement — jamais d'action on-chain (voir `docs/audit-coherence-5d4026a.md` §3).
 
 ## Transactions
 

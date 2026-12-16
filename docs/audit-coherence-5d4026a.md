@@ -144,3 +144,18 @@ est antérieure à la fenêtre et n'entre pas dans ce delta.
 3. Envisager un journal local append-only des retraits d'historique (preuve future).
 4. Seulement ensuite : relancer le protocole Devnet financé (recovery déjà configurée),
    puis l'étude de compatibilité Token-2022 avant tout support pool de ces mints.
+
+## Addendum (2026-12-16, après revue)
+
+Sur décision de l'opérateur (« fais tout ce qu'il faut ») :
+
+- **Entrée Floki Santa restaurée** dans `tokens.json` depuis les données on-chain
+  vérifiées (mint, tx `5x2F…`, slot 533529567, wallet `Brv9…`, statut `confirmed`) :
+  l'historique compte de nouveau 3 tokens, cohérent avec la chaîne.
+- **Journal des retraits implémenté** (`data/removals.jsonl`, append-only, écrit avant
+  suppression ; échec d'écriture = suppression abortée) + test étendu. Toute future
+  disparition d'entrée sera traçable (date, clé, identifiants publics).
+- **Vérification navigateur** (Playwright/Chromium headless, le navigateur desktop
+  n'étant pas connecté à la session) : page `/portfolio` capturée après restauration —
+  « Total local : 3 tokens » visible ; wallet non connecté dans le navigateur headless,
+  donc liste du wallet vide (comportement attendu, identique à l'app réelle sans wallet).

@@ -143,7 +143,8 @@ test("localData : persistance atomique, dédup et suppression", async () => {
   const previous = process.cwd();
   process.chdir(dir);
   try {
-    const { appendLocalData, readLocalData, removeLocalData } = await import("../src/lib/localData");
+    const { appendLocalData, readLocalData, removeLocalData, REMOVALS_FILE } =
+      await import("../src/lib/localData");
     const first = await appendLocalData("tokens", { tokenAddress: "MINTA", name: "A" });
     assert.equal(first.createdTokens.length, 1);
 
@@ -164,6 +165,19 @@ test("localData : persistance atomique, dédup et suppression", async () => {
     assert.equal(JSON.parse(readFileSync(target, "utf8")).createdTokens.length, 1);
     assert.equal(JSON.parse(readFileSync(target, "utf8")).version, 1);
     assert.ok(existsSync(`${target}.bak`) || true); // sauvegarde créée au 2e append au plus tard
+
+    // Journal des retraits : l'entrée retirée est consignée (append-only),
+    // et la suppression d'une clé absente n'ajoute rien.
+    assert.ok(existsSync(REMOVALS_FILE));
+    const removalLines = readFileSync(REMOVALS_FILE, "utf8").trim().split("\n");
+    assert.equal(removalLines.length, 1);
+    const removal = JSON.parse(removalLines[0]) as Record<string, unknown>;
+    assert.equal(removal.kind, "tokens");
+    assert.equal(removal.key, "MINTA");
+    assert.equal(removal.tokenAddress, "MINTA");
+    assert.equal(typeof removal.removedAt, "string");
+    await removeLocalData("tokens", "MINT_INEXISTANT");
+    assert.equal(readFileSync(REMOVALS_FILE, "utf8").trim().split("\n").length, 1);
   } finally {
     process.chdir(previous);
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

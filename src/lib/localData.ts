@@ -1,4 +1,4 @@
-import { mkdir, copyFile, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, appendFile, copyFile, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { sanitizeHistoryEntry, sanitizeHistoryUpdate, statusRank } from "./validation";
@@ -15,6 +15,8 @@ export const SCHEMA_VERSION = 1;
 const FILE = path.join(DIR, "tokens.json");
 const BACKUP_FILE = `${FILE}.bak`;
 const WATCH_FILE = path.join(DIR, "watchlist.json");
+/** Journal append-only des retraits d'historique (preuve locale, jamais réécrit). */
+export const REMOVALS_FILE = path.join(DIR, "removals.jsonl");
 const MAX_ENTRIES = 1000;
 
 // Sérialise les lectures/écritures dans un même processus Next.
@@ -196,11 +198,41 @@ export async function saveWatchlist(accounts: string[]): Promise<Watchlist> {
   });
 }
 
-/** Supprime une entrée d'historique par clé (tokenAddress ou txId). */
+/**
+ * Supprime une entrée d'historique par clé exacte (tokenAddress ou txId), côté
+ * LOCAL uniquement — aucune action on-chain. Chaque entrée effectivement
+ * retirée est d'abord consignée dans removals.jsonl (append-only) : si le
+ * journal ne peut pas être écrit, la suppression est abortée plutôt que de
+ * devenir intraçable. Retirer une clé absente ne journalise rien.
+ */
 export async function removeLocalData(kind: EntryKind, key: string): Promise<LocalData> {
   if (!key) throw new Error("Clé manquante.");
   return serialize(async () => {
     const current = await readLocalData();
+    const list = kind === "tokens" ? current.createdTokens : current.createdPools;
+    const removed = list.filter((item) =>
+      kind === "tokens"
+        ? String(item.tokenAddress ?? item.txId ?? "") === key
+        : String(item.txId ?? "") === key,
+    );
+    if (removed.length > 0) {
+      await mkdir(DIR, { recursive: true });
+      const lines = removed.map((item) => {
+        const summary: Record<string, unknown> = {
+          removedAt: new Date().toISOString(),
+          kind,
+          key,
+        };
+        for (const field of ["wallet", "tokenAddress", "txId", "name", "symbol", "dex", "status"] as const) {
+          const value = item[field];
+          if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+            summary[field] = value;
+          }
+        }
+        return `${JSON.stringify(summary)}\n`;
+      });
+      await appendFile(REMOVALS_FILE, lines.join(""), "utf8");
+    }
     if (kind === "tokens") {
       current.createdTokens = current.createdTokens.filter(
         (item) => String(item.tokenAddress ?? item.txId ?? "") !== key,
