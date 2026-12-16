@@ -1,5 +1,4 @@
-import { PublicKey } from "@solana/web3.js";
-import type { Connection, Transaction } from "@solana/web3.js";
+import { VersionedTransaction, type Connection, type Transaction } from "@solana/web3.js";
 
 export type SimulationReport = {
   ok: boolean;
@@ -10,15 +9,31 @@ export type SimulationReport = {
 
 /**
  * Simule la transaction AVANT signature wallet.
- * `sigVerify: false` + `replaceRecentBlockhash: true` permettent de simuler
- * une transaction partiellement signée (mint) sans la signature du payer.
+ *
+ * API moderne uniquement : l'ancien overload déprécié
+ * `simulateTransaction(tx, signers, includeAccounts)` appelle
+ * `transaction.sign(...signers)` dès que le tableau est défini — avec `[]`
+ * il lève « No signers » avant tout appel RPC (bug corrigé ici).
+ * On convertit donc en VersionedTransaction en conservant les signatures
+ * partielles déjà présentes (ex. clé du mint), puis on simule avec
+ * `sigVerify: false` + `replaceRecentBlockhash: true` : la signature du
+ * payeur n'est pas encore requise et ne fausse pas le résultat.
  */
 export async function simulateTransaction(
   connection: Connection,
   transaction: Transaction,
 ): Promise<SimulationReport> {
   try {
-    const result = await connection.simulateTransaction(transaction, [], false);
+    const versioned = new VersionedTransaction(transaction.compileMessage());
+    for (const entry of transaction.signatures) {
+      if (!entry.signature) continue;
+      const index = versioned.message.staticAccountKeys.findIndex((key) => key.equals(entry.publicKey));
+      if (index >= 0) versioned.signatures[index] = new Uint8Array(entry.signature);
+    }
+    const result = await connection.simulateTransaction(versioned, {
+      sigVerify: false,
+      replaceRecentBlockhash: true,
+    });
     const value = result.value;
     return {
       ok: value.err === null,

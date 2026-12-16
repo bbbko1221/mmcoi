@@ -274,6 +274,51 @@ test("confirmSignature : retry borné sur 429 puis succès", async () => {
   assert.equal(status.confirmationStatus, "confirmed");
 });
 
+test("simulateTransaction : API moderne sigVerify:false, signature partielle du mint conservée (pas de « No signers »)", async () => {
+  const { Keypair: KP, PublicKey: PK, SystemProgram: SP, Transaction: TX } = await import("@solana/web3.js");
+  const { simulateTransaction: simulate } = await import("../src/lib/simulate");
+  const payer = KP.generate();
+  const mint = KP.generate();
+  const tx = new TX({
+    feePayer: payer.publicKey,
+    recentBlockhash: KP.generate().publicKey.toBase58(),
+  });
+  tx.add(
+    SP.createAccount({
+      fromPubkey: payer.publicKey,
+      newAccountPubkey: mint.publicKey,
+      lamports: 1_000_000,
+      space: 0,
+      programId: PK.default,
+    }),
+  );
+  tx.partialSign(mint); // payer pas encore signataire, comme buildPumpCopyTransaction
+
+  let capturedTx: unknown = null;
+  let capturedConfig: Record<string, unknown> | null = null;
+  const fakeConnection = {
+    async simulateTransaction(vtx: unknown, config: Record<string, unknown>) {
+      capturedTx = vtx;
+      capturedConfig = config;
+      return { context: { slot: 1 }, value: { err: null, logs: ["ok"], unitsConsumed: 42 } };
+    },
+  };
+  const report = await simulate(fakeConnection as never, tx);
+  assert.equal(report.ok, true);
+  assert.equal(report.unitsConsumed, 42);
+  const config = capturedConfig as Record<string, unknown> | null;
+  assert.equal(config?.sigVerify, false);
+  assert.equal(config?.replaceRecentBlockhash, true);
+  // La signature partielle du mint survit à la conversion en VersionedTransaction.
+  const versioned = capturedTx as InstanceType<typeof TX> & {
+    message: { staticAccountKeys: InstanceType<typeof PK>[] };
+    signatures: Uint8Array[];
+  };
+  const mintIndex = versioned.message.staticAccountKeys.findIndex((k) => k.equals(mint.publicKey));
+  assert.ok(mintIndex >= 0);
+  assert.ok(versioned.signatures[mintIndex].some((b) => b !== 0));
+});
+
 test("message post-signature : seul le recentBlockhash modifié est détecté et refusé", async () => {
   const { Transaction: Tx, SystemProgram, Keypair } = await import("@solana/web3.js");
   const payer = Keypair.generate();
