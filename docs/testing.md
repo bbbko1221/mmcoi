@@ -8,7 +8,7 @@
 | `npm run test:backtest` | Backtest déterministe du constructeur SPL (9 instructions, ordre, aucun frais) | Non (fetch banni) |
 | `npm run test:client` | URL RPC absolue + confirmation par polling | Non |
 | `npm run test:wallet` | Déconnexion / événements fantômes / changement de compte | Non |
-| `npm run test:local-data` | Persistance locale (restaure l'état initial) | Non |
+| `npm run test:local-data` | Persistance locale en répertoire temporaire isolé (`./data` réel intact ; ancien mode réécrivait le fichier réel — corrigé, cf. `docs/audit-coherence-5d4026a.md` §3) | Non |
 | `npm run test:services` | Helius + Pinata réels (pin puis unpin) | **Oui** |
 | `npm run test:pump-build` | Construction Pump.fun | **Oui** (lecture RPC) |
 | `npm run test:raydium-pool` | Construction du pool Raydium | **Oui** (lecture RPC) |
