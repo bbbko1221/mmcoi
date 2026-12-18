@@ -180,3 +180,27 @@ vérifié (`pools/verify` : `verified: true`) et l'historique isolé est resté 
 (`realDataUnchanged: true`). Restent non démontrés : le pool via l'UI Phantom de
 l'opérateur (même préparation/validation/simulation prouvées), tout pool Token-2022
 (refusé §5), et tout usage Mainnet.
+
+### Cycle de vie des LP — état des lieux (18/12)
+
+Les LP du pool test existent et sont vérifiables, mais sont détenues par le wallet
+**éphémère abandonné** dont la clé a été effacée :
+
+- LP mint : `Qy8k15XrSv6ojSmxse6CBij1MQmZLmQQFWRrcHfGRCo` (PDA calculée,
+  propriétaire du compte = programme CPMM Devnet) ;
+- ATA LP utilisateur : `4KZiJjvEsyGzafN4kW31JVwoFcEmAxtbGm4W1xBPYjkA`
+  (compte 9 de la transaction de création `62pjy3Nw…`) ;
+- solde : **31 622 676 unités brutes** (relu via `getAccountInfo`, offset 64).
+
+Conséquence : le sweep ne récupère que les lamports libres du compte système du
+payer ; les LP et les rentes des comptes token restent abandonnées sur Devnet —
+limite déjà documentée. Pour le prochain jalon (« pool avec Phantom comme
+propriétaire des LP puis retrait »), l'application n'a **aucune** fonction de
+retrait de liquidité : seul un lien externe vers Raydium LP Lock existe
+(`src/components/LiquidityManager.tsx:123`). Le SDK épinglé expose
+`raydium.cpmm.withdrawLiquidity({ poolInfo, poolKeys, lpAmount, slippage, txVersion, feePayer })`
+(`node_modules/@raydium-io/raydium-sdk-v2/src/raydium/cpmm/cpmm.ts:632`) : la
+fonctionnalité reste donc à implémenter, avec la même chaîne
+préparation → validation stricte → simulation → signature → confirmation que la
+création de pool. Aucun contournement des validations actuelles (notamment le
+refus Token-2022) ne doit être introduit dans cette étape.
