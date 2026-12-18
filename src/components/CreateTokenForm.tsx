@@ -9,6 +9,7 @@ import { confirmSignature } from "@/lib/confirmSignature";
 import { formatSimulation, refreshTransactionBlockhash, simulateTransaction } from "@/lib/simulate";
 import { byteLength, validateTokenForm } from "@/lib/validation";
 import type { AppConfig, TokenFormValues, TokenOptions, UploadResult } from "@/lib/types";
+import type { CoinPreview } from "@/types/ui-contracts";
 
 const INITIAL_VALUES: TokenFormValues = {
   name: "",
@@ -77,7 +78,15 @@ function Toggle({
   );
 }
 
-export function CreateTokenForm() {
+export function CreateTokenForm({
+  onPreview,
+  embedded = false,
+}: {
+  /** Aperçu UI temps réel (nom, symbole, logo) pour la pièce 3D du studio. */
+  onPreview?: (preview: CoinPreview) => void;
+  /** Colonne unique (studio split-screen) au lieu du duo formulaire/résumé. */
+  embedded?: boolean;
+} = {}) {
   const [values, setValues] = useState<TokenFormValues>(INITIAL_VALUES);
   const [options, setOptions] = useState<TokenOptions>(INITIAL_OPTIONS);
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -106,6 +115,11 @@ export function CreateTokenForm() {
     setPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [values.image]);
+
+  // Notification d'aperçu uniquement (aucune logique de création modifiée).
+  useEffect(() => {
+    onPreview?.({ name: values.name, symbol: values.symbol, imageUrl: preview });
+  }, [onPreview, values.name, values.symbol, preview]);
 
   function set<K extends keyof TokenFormValues>(key: K, value: TokenFormValues[K]) {
     setValues((current) => ({ ...current, [key]: value }));
@@ -231,7 +245,10 @@ export function CreateTokenForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+    <form
+      onSubmit={onSubmit}
+      className={embedded ? "grid gap-6" : "grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]"}
+    >
       <div className="grid gap-6">
         <section className="card-surface rounded-2xl p-6">
           <h2 className="mb-5 flex items-center gap-3 text-sm font-bold tracking-wide text-accent">

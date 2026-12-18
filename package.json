@@ -29,11 +29,17 @@
     "@metaplex-foundation/mpl-token-metadata": "^2.13.0",
     "@pump-fun/pump-sdk": "^4.3.1",
     "@raydium-io/raydium-sdk-v2": "^0.2.88-alpha",
+    "@react-three/fiber": "^9.8.2",
     "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^1.99.0",
+    "@tanstack/react-virtual": "^3.15.4",
+    "lightweight-charts": "^5.4.0",
+    "lucide-react": "^1.94.0",
+    "motion": "^15.0.3",
     "next": "^15.5.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.0",
@@ -41,6 +47,7 @@
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "@types/three": "^0.187.0",
     "dotenv": "^16.6.0",
     "tailwindcss": "^4.1.0",
     "tsx": "^4.20.0",
