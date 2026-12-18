@@ -159,3 +159,24 @@ Sur décision de l'opérateur (« fais tout ce qu'il faut ») :
   n'étant pas connecté à la session) : page `/portfolio` capturée après restauration —
   « Total local : 3 tokens » visible ; wallet non connecté dans le navigateur headless,
   donc liste du wallet vide (comportement attendu, identique à l'app réelle sans wallet).
+
+## Addendum 2 (2026-12-18) — Run financé complet : **PASS de bout en bout**
+
+Après 4 fenêtres expirées sans financement (nouvelle adresse éphémère à chaque fois,
+soldes vérifiés à 0 avant destruction), le run du 2026-12-18 financé manuellement
+(1 SOL Devnet de l'opérateur) a exécuté les 7 étapes puis la recovery, et chaque
+preuve a été **relue indépendamment sur Devnet** (pas seulement le statut du script) :
+
+| Preuve | Relecture RPC indépendante |
+|---|---|
+| Création du pool | Tx `62pjy3Nw…` slot 534472456, `err: null` ; instruction CPMM Devnet (`DRaycpLY…`) : données 32 octets, discriminant `initialize` OK, 20 comptes, WSOL en position 4 et mint éphémère en position 5 ; compte pool `HHHeKmWP…` existant, propriétaire = programme CPMM Devnet |
+| Balayage vers recovery | Tx `52hYwLbH…` slot 534472467, `err: null` ; transfert éphémère → `Brv9…` de **811 120 375 lamports** |
+| Solde final éphémère | `getBalance` relu après coup : **0 lamport** (effacement seulement après cette confirmation) |
+| Delta recovery | Référence pré-run 9 746 121 341 lamports (slot 534395667) → 9 557 161 782 après coup = **−188 959 559**, égalant exactement la somme des deltas des 2 seules tx du wallet sur la fenêtre : financement −1 000 079 934 (1 SOL + frais 79 934) puis sweep +811 120 375. Coût net du run : 0,189 SOL Devnet (frais de pool 0,15 inclus) |
+
+Le §5 ci-dessus (« aucun pool n'a dépassé l'état préparé ») est donc **actualisé** :
+un pool CPMM Devnet (mint SPL classique éphémère / WSOL) a été créé, confirmé,
+vérifié (`pools/verify` : `verified: true`) et l'historique isolé est resté cohérent
+(`realDataUnchanged: true`). Restent non démontrés : le pool via l'UI Phantom de
+l'opérateur (même préparation/validation/simulation prouvées), tout pool Token-2022
+(refusé §5), et tout usage Mainnet.
