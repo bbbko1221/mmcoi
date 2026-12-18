@@ -6,10 +6,17 @@ import { useLiquidityActions } from "@/hooks/useLiquidityActions";
 import { useSolPrice } from "@/hooks/useSolPrice";
 import { useSolanaWallet } from "@/hooks/useSolanaWallet";
 import { useUserData } from "@/hooks/useUserData";
-import { DEX_LINKS, LiquidityCreateForm, LiquidityVerifyForm, PoolHistory } from "@/components/liquidity/PoolForms";
+import {
+  DEX_LINKS,
+  LiquidityCreateForm,
+  LiquidityVerifyForm,
+  LiquidityWithdrawForm,
+  PoolHistory,
+} from "@/components/liquidity/PoolForms";
+import { useWithdrawLiquidity } from "@/hooks/useWithdrawLiquidity";
 
 export function LiquidityManager() {
-  const [tab, setTab] = useState<"create" | "track">("create");
+  const [tab, setTab] = useState<"create" | "track" | "withdraw">("create");
   const [mintA, setMintA] = useState("");
   const [amountA, setAmountA] = useState("");
   const [amountB, setAmountB] = useState("");
@@ -18,6 +25,14 @@ export function LiquidityManager() {
   const solUsd = useSolPrice();
 
   const actions = useLiquidityActions(
+    { address: wallet.address, signTransaction: wallet.signTransaction },
+    userData.appendPool,
+    userData.updatePool,
+  );
+  const [withdrawPoolId, setWithdrawPoolId] = useState("");
+  const [withdrawLpAmount, setWithdrawLpAmount] = useState("");
+  const [withdrawSlippageBps, setWithdrawSlippageBps] = useState(100);
+  const withdraw = useWithdrawLiquidity(
     { address: wallet.address, signTransaction: wallet.signTransaction },
     userData.appendPool,
     userData.updatePool,
@@ -72,7 +87,7 @@ export function LiquidityManager() {
       </div>
 
       <div className="mt-5 flex gap-1">
-        {(["create", "track"] as const).map((value) => (
+        {(["create", "withdraw", "track"] as const).map((value) => (
           <button
             key={value}
             type="button"
@@ -82,7 +97,7 @@ export function LiquidityManager() {
               tab === value ? "bg-surface-2 text-accent" : "text-muted hover:text-ink"
             }`}
           >
-            {value === "create" ? "Créer un pool" : "Suivre / vérifier"}
+            {value === "create" ? "Créer un pool" : value === "withdraw" ? "Retirer" : "Suivre / vérifier"}
           </button>
         ))}
       </div>
@@ -101,6 +116,24 @@ export function LiquidityManager() {
           onAmountB={setAmountB}
           onSubmit={() => void actions.createPool({ mintA, amountA, amountB, poolFeeLamports: actions.poolFeeLamports })}
         />
+      ) : tab === "withdraw" ? (
+        <LiquidityWithdrawForm
+          poolId={withdrawPoolId}
+          lpBalance=""
+          lpAmount={withdrawLpAmount}
+          slippageBps={withdrawSlippageBps}
+          busy={withdraw.busy}
+          onPoolId={setWithdrawPoolId}
+          onLpAmount={setWithdrawLpAmount}
+          onSlippage={setWithdrawSlippageBps}
+          onSubmit={() =>
+            void withdraw.withdraw({
+              poolId: withdrawPoolId,
+              lpAmount: withdrawLpAmount,
+              slippageBps: withdrawSlippageBps,
+            })
+          }
+        />
       ) : (
         <LiquidityVerifyForm
           signature={actions.signature}
@@ -116,6 +149,14 @@ export function LiquidityManager() {
           className={`mt-4 text-xs ${actions.notice.tone === "error" ? "text-danger" : "text-accent"}`}
         >
           {actions.notice.text}
+        </p>
+      ) : null}
+      {withdraw.notice ? (
+        <p
+          role={withdraw.notice.tone === "error" ? "alert" : "status"}
+          className={`mt-2 text-xs ${withdraw.notice.tone === "error" ? "text-danger" : "text-accent"}`}
+        >
+          {withdraw.notice.text}
         </p>
       ) : null}
 

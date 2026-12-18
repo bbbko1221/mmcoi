@@ -131,6 +131,11 @@ export async function POST(request: Request) {
       vaultA: poolKeys.vault.A,
       vaultB: poolKeys.vault.B,
       authority: poolKeys.authority,
+      // Comptes utilisateur réellement placés dans l'instruction withdraw par le
+      // SDK (ATA locale ou compte WSOL temporaire) — lus depuis la tx produite,
+      // jamais devinés côté navigateur.
+      userVaultA: withdrawIx.keys[4].pubkey.toBase58(),
+      userVaultB: withdrawIx.keys[5].pubkey.toBase58(),
       reserves: { base: rpcData.baseReserve.toString(), quote: rpcData.quoteReserve.toString(), lp: rpcData.lpAmount.toString() },
       setupTransactions: [],
       transaction: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"),

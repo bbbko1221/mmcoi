@@ -138,6 +138,70 @@ export function LiquidityVerifyForm(props: {
   );
 }
 
+export function LiquidityWithdrawForm(props: {
+  poolId: string;
+  lpBalance: string;
+  lpAmount: string;
+  slippageBps: number;
+  busy: boolean;
+  onPoolId: (value: string) => void;
+  onLpAmount: (value: string) => void;
+  onSlippage: (value: number) => void;
+  onSubmit: () => void;
+}) {
+  return (
+    <div className="mt-5 rounded-xl border border-line bg-canvas/40 p-4">
+      <h3 className="text-sm font-semibold">Retirer une liquidité Raydium CPMM</h3>
+      <p className="mt-1 text-xs text-muted">
+        Le solde LP est relu on-chain côté serveur. Seules les LP détenues par le wallet connecté peuvent
+        être retirées. Vous signez explicitement dans Phantom ; aucun retrait n&apos;est effectué sans votre accord.
+      </p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <label className="flex flex-col gap-1 sm:col-span-2" htmlFor="withdraw-pool-id">
+          <span className="text-xs text-muted">Pool CPMM (poolId)</span>
+          <input
+            id="withdraw-pool-id"
+            className="field-base font-mono text-xs"
+            value={props.poolId}
+            onChange={(e) => props.onPoolId(e.target.value.trim())}
+            placeholder="Adresse du compte de pool"
+          />
+        </label>
+        <label className="flex flex-col gap-1" htmlFor="withdraw-lp-amount">
+          <span className="text-xs text-muted">Montant LP (unités brutes)</span>
+          <input
+            id="withdraw-lp-amount"
+            className="field-base font-mono text-xs"
+            inputMode="numeric"
+            value={props.lpAmount}
+            onChange={(e) => props.onLpAmount(e.target.value.replace(/[^0-9]/g, ""))}
+            placeholder={props.lpBalance || "montant LP"}
+          />
+          {props.lpBalance ? (
+            <span className="text-[11px] text-muted">Solde LP on-chain : {props.lpBalance} (vide = tout retirer)</span>
+          ) : null}
+        </label>
+        <label className="flex flex-col gap-1" htmlFor="withdraw-slippage">
+          <span className="text-xs text-muted">Slippage maximum (%) · 0–10</span>
+          <input
+            id="withdraw-slippage"
+            className="field-base font-mono text-xs"
+            inputMode="numeric"
+            value={String(props.slippageBps / 100)}
+            onChange={(e) => {
+              const value = Number(e.target.value.replace(/[^0-9.]/g, ""));
+              props.onSlippage(Number.isFinite(value) ? Math.min(Math.max(Math.round(value * 100), 0), 1000) : 100);
+            }}
+          />
+        </label>
+      </div>
+      <button type="button" className="btn-primary mt-4 w-full" disabled={props.busy} onClick={props.onSubmit}>
+        {props.busy ? "Retrait en cours…" : "Retirer la liquidité"}
+      </button>
+    </div>
+  );
+}
+
 export function PoolHistory(props: {
   pools: Array<Record<string, unknown>>;
   onRemove: (txId: string) => void;
