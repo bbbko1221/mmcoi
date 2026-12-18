@@ -405,6 +405,95 @@ test("refreshTransactionBlockhash : hash rafraîchi et signature partielle du mi
   assert.equal(tx2.recentBlockhash, newHash);
 });
 
+test("retrait CPMM : validation stricte de l'instruction withdraw (14 comptes, ATA LP recalculée, montants)", async () => {
+  const { Keypair: KP, PublicKey: PK, SystemProgram: SP } = await import("@solana/web3.js");
+  const { getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } = await import("@solana/spl-token");
+  const { assertPreparedWithdraw } = await import("../src/lib/withdrawTx");
+  type ExpectedWithdraw = import("../src/lib/withdrawTx").ExpectedWithdraw;
+
+  const wallet = KP.generate().publicKey;
+  const other = KP.generate().publicKey;
+  const mintA = KP.generate().publicKey;
+  const mintB = new PK("So11111111111111111111111111111111111111112");
+  const lpMint = KP.generate().publicKey;
+  const authority = KP.generate().publicKey;
+  const poolId = KP.generate().publicKey;
+  const vaultA = KP.generate().publicKey;
+  const vaultB = KP.generate().publicKey;
+  const userLp = getAssociatedTokenAddressSync(lpMint, wallet);
+  const userA = getAssociatedTokenAddressSync(mintA, wallet);
+  const userB = getAssociatedTokenAddressSync(mintB, wallet);
+  const expected: ExpectedWithdraw = {
+    wallet: wallet.toBase58(),
+    poolId: poolId.toBase58(),
+    lpMint: lpMint.toBase58(),
+    mintA: mintA.toBase58(),
+    mintB: mintB.toBase58(),
+    vaultA: vaultA.toBase58(),
+    vaultB: vaultB.toBase58(),
+    authority: authority.toBase58(),
+    userLpAccount: userLp.toBase58(),
+    userVaultA: userA.toBase58(),
+    userVaultB: userB.toBase58(),
+    lpAmount: 1_000n,
+    amountMinA: 900n,
+    amountMinB: 80n,
+  };
+  const keys = [
+    wallet, authority, poolId, userLp, userA, userB, vaultA, vaultB,
+    TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, mintA, mintB, lpMint,
+    new PK("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"),
+  ].map((k) => k.toBase58());
+  const metas = keys.map((_, i) => ({
+    isSigner: i === 0,
+    isWritable: [2, 3, 4, 5, 6, 7, 12].includes(i),
+  }));
+  const data = new Uint8Array(32);
+  data.set([183, 18, 70, 156, 148, 109, 161, 34], 0);
+  const u64 = (value: bigint, off: number) => {
+    let v = value;
+    for (let i = 0; i < 8; i += 1) {
+      data[off + i] = Number(v & 0xffn);
+      v >>= 8n;
+    }
+  };
+  u64(1_000n, 8);
+  u64(900n, 16);
+  u64(80n, 24);
+  const tx = () => ({
+    feePayer: wallet.toBase58(),
+    instructions: [{ programId: "DRaycpLY18LhpbydsBWbVJtxpNv9oXPgjRSfpF2bWpYb", keys: [...keys], data, metas: [...metas] }],
+  });
+  assert.doesNotThrow(() => assertPreparedWithdraw(tx(), expected));
+
+  // ATA LP fournie par un tiers au lieu d'être recalculée : refus.
+  const spoofed = tx();
+  spoofed.instructions[0].keys[3] = getAssociatedTokenAddressSync(lpMint, other).toBase58();
+  assert.throws(() => assertPreparedWithdraw(spoofed, expected), /rôle de retrait|compte LP utilisateur/);
+
+  // Payeur différent : refus.
+  const wrongPayer = tx();
+  wrongPayer.feePayer = other.toBase58();
+  assert.throws(() => assertPreparedWithdraw(wrongPayer, expected), /payeur/);
+
+  // Montant LP falsifié : refus.
+  const wrongAmount = tx();
+  wrongAmount.instructions[0].data = new Uint8Array(data);
+  wrongAmount.instructions[0].data[8] = 99;
+  assert.throws(() => assertPreparedWithdraw(wrongAmount, expected), /montant LP/);
+
+  // Métadonnées absentes : refus.
+  const noMetas = tx();
+  delete (noMetas.instructions[0] as { metas?: unknown }).metas;
+  assert.throws(() => assertPreparedWithdraw(noMetas, expected), /métadonnées/);
+
+  // Compte System inutile inclus : refus (longueur).
+  const extra = tx();
+  extra.instructions[0].keys.push(SP.programId.toBase58());
+  extra.instructions[0].metas?.push({ isSigner: false, isWritable: false });
+  assert.throws(() => assertPreparedWithdraw(extra, expected), /nombre de comptes/);
+});
+
 test("message post-signature : seul le recentBlockhash modifié est détecté et refusé", async () => {
   const { Transaction: Tx, SystemProgram, Keypair } = await import("@solana/web3.js");
   const payer = Keypair.generate();
