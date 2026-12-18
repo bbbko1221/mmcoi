@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import type { Transaction } from "@solana/web3.js";
+import { Transaction } from "@solana/web3.js";
 
 import { confirmSignature, signatureFailureStatus } from "@/lib/confirmSignature";
 import { assertTransactionMessageUnchanged } from "@/lib/liquidityTx";
@@ -131,13 +131,16 @@ export function useWithdrawLiquidity(
         const simulation = await simulateTransaction(connection, tx);
         if (!simulation.ok) throw new Error(formatSimulation(simulation));
 
-        // 3) Blockhash frais juste avant Phantom, puis revalidation complète de la
-        //    transaction signée (aucune dérive autorisée entre validation et envoi).
+        // 3) Blockhash frais juste avant Phantom. On capture le message validé
+        //    sous forme d'OCTETS (copie indépendante) : signTransaction peut muter
+        //    l'objet Transaction en place, donc comparer deux serializeMessage()
+        //    sur le MÊME objet après signature donnait une fausse différence.
         await refreshTransactionBlockhash(connection, tx);
-        const validatedMessageFresh = tx.serializeMessage();
+        const validatedMessageBytes = new Uint8Array(tx.serializeMessage());
+        assertPreparedWithdraw(toLike(tx), expected);
         const signed = await wallet.signTransaction(tx);
         assertPreparedWithdraw(toLike(signed), expected);
-        assertTransactionMessageUnchanged(validatedMessageFresh, signed.serializeMessage());
+        assertTransactionMessageUnchanged(validatedMessageBytes, new Uint8Array(signed.serializeMessage()));
         const payerSignature = signed.signatures.find((entry) =>
           entry.publicKey.equals(new PublicKey(wallet.address as string)),
         )?.signature;

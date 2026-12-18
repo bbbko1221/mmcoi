@@ -140,6 +140,9 @@ export function LiquidityVerifyForm(props: {
 
 export function LiquidityWithdrawForm(props: {
   poolId: string;
+  pools?: Array<Record<string, unknown>>;
+  onSelectPool?: (poolId: string) => void;
+  checkingLp?: boolean;
   lpBalance: string;
   lpAmount: string;
   slippageBps: number;
@@ -167,6 +170,27 @@ export function LiquidityWithdrawForm(props: {
             placeholder="Adresse du compte de pool"
           />
         </label>
+        {props.pools && props.pools.length > 0 ? (
+          <div className="sm:col-span-2">
+            <span className="text-[11px] text-muted">Vos pools enregistrés — un clic vérifie le solde LP :</span>
+            <div className="mt-1 flex flex-wrap gap-2">
+              {props.pools.map((pool, i) => {
+                const id = String(pool.poolId ?? pool.txId ?? "");
+                if (!id) return null;
+                return (
+                  <button
+                    key={`${id}-${i}`}
+                    type="button"
+                    className="btn-ghost text-[11px]"
+                    onClick={() => props.onSelectPool?.(id)}
+                  >
+                    {String(pool.dex ?? "pool")} · {id.slice(0, 6)}…{id.slice(-4)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
         <label className="flex flex-col gap-1" htmlFor="withdraw-lp-amount">
           <span className="text-xs text-muted">Montant LP (unités brutes)</span>
           <input
@@ -195,9 +219,17 @@ export function LiquidityWithdrawForm(props: {
           />
         </label>
       </div>
-      <button type="button" className="btn-primary mt-4 w-full" disabled={props.busy} onClick={props.onSubmit}>
-        {props.busy ? "Retrait en cours…" : "Retirer la liquidité"}
+      <button
+        type="button"
+        className="btn-primary mt-4 w-full"
+        disabled={props.busy || props.checkingLp || !props.poolId.trim()}
+        onClick={props.onSubmit}
+      >
+        {props.checkingLp ? "Lecture du solde LP…" : props.busy ? "Signature en cours…" : "Retirer la liquidité"}
       </button>
+      <p className="mt-2 text-center text-[11px] text-muted">
+        Le montant LP se remplit automatiquement après vérification du solde — inutile de le saisir.
+      </p>
     </div>
   );
 }

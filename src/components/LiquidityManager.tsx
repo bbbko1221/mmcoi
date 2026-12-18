@@ -32,6 +32,9 @@ export function LiquidityManager() {
   const [withdrawPoolId, setWithdrawPoolId] = useState("");
   const [withdrawLpAmount, setWithdrawLpAmount] = useState("");
   const [withdrawSlippageBps, setWithdrawSlippageBps] = useState(100);
+  const [withdrawLpBalance, setWithdrawLpBalance] = useState("");
+  const [checkingLp, setCheckingLp] = useState(false);
+  const [lpNotice, setLpNotice] = useState<{ tone: "info" | "error"; text: string } | null>(null);
   const withdraw = useWithdrawLiquidity(
     { address: wallet.address, signTransaction: wallet.signTransaction },
     userData.appendPool,
@@ -44,6 +47,36 @@ export function LiquidityManager() {
   const ownMints = new Set(
     userData.data.createdTokens.map((t) => String(t.tokenAddress ?? "")).filter(Boolean),
   );
+  // Pré-remplissage automatique : un seul clic sur un pool vérifie le solde LP
+  // via l'API (lecture RPC) et remplit montant + slippage — aucune saisie manuelle.
+  const checkLpBalance = async (poolId: string) => {
+    if (!wallet.address || !poolId.trim()) {
+      setLpNotice({ tone: "error", text: "Connectez le wallet et sélectionnez un pool." });
+      return;
+    }
+    setWithdrawPoolId(poolId);
+    setCheckingLp(true);
+    setLpNotice(null);
+    try {
+      const res = await fetch("/api/pools/raydium/withdraw/prepare", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ wallet: wallet.address, poolId: poolId.trim(), slippageBps: withdrawSlippageBps }),
+      });
+      const data = (await res.json()) as { walletLpBalance?: string; lpAmount?: string; error?: string };
+      if (!res.ok) throw new Error(data.error ?? "Solde LP illisible.");
+      setWithdrawLpBalance(String(data.walletLpBalance ?? data.lpAmount ?? "0"));
+      setWithdrawLpAmount(String(data.lpAmount ?? ""));
+      setLpNotice({ tone: "info", text: "Solde LP trouvé : la transaction est prête à être signée." });
+    } catch (error) {
+      setWithdrawLpBalance("");
+      setWithdrawLpAmount("");
+      setLpNotice({ tone: "error", text: error instanceof Error ? error.message : "Solde LP illisible." });
+    } finally {
+      setCheckingLp(false);
+    }
+  };
+
   const mintOptions = userData.all.createdTokens.flatMap((t) => {
     const mint = String(t.tokenAddress ?? "");
     if (!mint) return [];
@@ -119,7 +152,10 @@ export function LiquidityManager() {
       ) : tab === "withdraw" ? (
         <LiquidityWithdrawForm
           poolId={withdrawPoolId}
-          lpBalance=""
+          pools={userData.data.createdPools}
+          onSelectPool={(id) => void checkLpBalance(id)}
+          checkingLp={checkingLp}
+          lpBalance={withdrawLpBalance}
           lpAmount={withdrawLpAmount}
           slippageBps={withdrawSlippageBps}
           busy={withdraw.busy}
@@ -149,6 +185,14 @@ export function LiquidityManager() {
           className={`mt-4 text-xs ${actions.notice.tone === "error" ? "text-danger" : "text-accent"}`}
         >
           {actions.notice.text}
+        </p>
+      ) : null}
+      {lpNotice ? (
+        <p
+          role={lpNotice.tone === "error" ? "alert" : "status"}
+          className={`mt-2 text-xs ${lpNotice.tone === "error" ? "text-danger" : "text-accent"}`}
+        >
+          {lpNotice.text}
         </p>
       ) : null}
       {withdraw.notice ? (
