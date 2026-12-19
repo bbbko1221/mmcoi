@@ -46,9 +46,12 @@ if not exist "node_modules" (
 
 netstat -ano | findstr ":3000 " | findstr "LISTENING" >nul
 if not errorlevel 1 (
-  echo [ERREUR] Le port 3000 est deja occupe.
-  echo Lancez stop.bat pour arreter l'instance precedente.
-  exit /b 1
+  echo [INFO] Port 3000 deja occupe : arret de l'instance precedente ...
+  for /f "tokens=5" %%p in ('netstat -ano ^| findstr ":3000 " ^| findstr "LISTENING"') do (
+    taskkill /PID %%p /F >nul 2>&1
+    echo   processus %%p arrete
+  )
+  timeout /t 2 /nobreak >nul
 )
 echo [OK] Port 3000 libre
 
@@ -80,10 +83,10 @@ if /i "%~1"=="check" (
 
 echo.
 echo [INFO] Demarrage du serveur sur http://127.0.0.1:3000
-echo [INFO] 4 outils : / , /create-token , /x-feed , /create-liquidity-pool
+echo [INFO] Pages : / , /create , /explore , /drops , /dashboard , /settings , /create-liquidity-pool
 echo.
 
-start "" /min cmd /c "ping -n 6 127.0.0.1 >nul & start "" http://127.0.0.1:3000/create-token"
+start "" /min cmd /c "ping -n 6 127.0.0.1 >nul & start "" http://127.0.0.1:3000/"
 
 call npm run start
 set "EXIT_CODE=%ERRORLEVEL%"
