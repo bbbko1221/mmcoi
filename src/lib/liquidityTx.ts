@@ -163,24 +163,64 @@ export function base58Decode(input: string): Uint8Array {
 }
 
 /**
+ * Offset du recentBlockhash dans un message legacy compilé :
+ * header (3 o) + shortvec(nombre de clés) + clés (32 o chacune).
+ * Le nombre de clés est lu dans le shortvec sérialisé (le header ne compte pas
+ * les comptes non-signataires modifiables).
+ */
+function blockhashOffset(message: Uint8Array): number {
+  if (message.length < 4) throw new Error("Transaction refusée : message trop court.");
+  let offset = 3;
+  let shift = 0;
+  let count = 0;
+  let byte = 0;
+  do {
+    if (offset >= message.length || shift > 21) throw new Error("Transaction refusée : message malformé.");
+    byte = message[offset];
+    offset += 1;
+    count |= (byte & 0x7f) << shift;
+    shift += 7;
+  } while (byte & 0x80);
+  return offset + 32 * count;
+}
+
+export type MessageComparison = {
+  /** Seul le recentBlockhash diffère (wallet qui rafraîchit avant signature). */
+  blockhashRefreshed: boolean;
+};
+
+/**
  * Identité du message sérialisé (`Transaction.serializeMessage()`) avant/après
  * signature wallet : compare INTÉGRALEMENT les octets du message (en-tête,
  * comptes et permissions encodées, `recentBlockhash`, instructions) — les
  * signatures ne sont pas incluses dans `serializeMessage()`, ce qui est
  * exactement ce que le contrôle post-signature doit garantir.
+ *
+ * Option `allowBlockhashRefresh` (parcours navigateur uniquement) : certains
+ * wallets recompilent la transaction au moment de signer et peuvent y mettre un
+ * `recentBlockhash` plus frais. Ce champ ne porte ni compte, ni instruction, ni
+ * montant : il n'autorise donc QUE cette différence, et la signale dans le
+ * résultat. Tout autre octet différent reste refusé.
  */
 export function assertTransactionMessageUnchanged(
   validatedMessage: Uint8Array,
   signedMessage: Uint8Array,
-): void {
-  if (validatedMessage.length !== signedMessage.length) {
+  options: { allowBlockhashRefresh?: boolean } = {},
+): MessageComparison {
+  const fail = (): never => {
     throw new Error("Transaction refusée : le message signé diffère du message validé.");
-  }
+  };
+  if (validatedMessage.length !== signedMessage.length) fail();
+  const offset = blockhashOffset(validatedMessage);
+  if (offset + 32 > validatedMessage.length) fail();
+  const blockhashRefreshed =
+    validatedMessage.subarray(offset, offset + 32).some((byte, i) => byte !== signedMessage[offset + i]);
+  if (blockhashRefreshed && !options.allowBlockhashRefresh) fail();
   for (let i = 0; i < validatedMessage.length; i += 1) {
-    if (validatedMessage[i] !== signedMessage[i]) {
-      throw new Error("Transaction refusée : le message signé diffère du message validé.");
-    }
+    if (i >= offset && i < offset + 32) continue; // déjà contrôlé ci-dessus
+    if (validatedMessage[i] !== signedMessage[i]) fail();
   }
+  return { blockhashRefreshed };
 }
 
 function compareBase58(a: string, b: string): number {

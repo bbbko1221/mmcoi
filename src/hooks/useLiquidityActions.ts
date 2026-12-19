@@ -132,7 +132,11 @@ export function useLiquidityActions(
           // snapshot pré-compilation a été retirée : un wallet peut normaliser
           // les métadonnées de comptes sans modifier le message, ce qui
           // produisait un faux rejet « la transaction signée diffère ».
-          assertTransactionMessageUnchanged(validatedMessage, signed.serializeMessage());
+          // Seule tolérance : un recentBlockhash rafraîchi par le wallet au moment
+          // de signer (aucun impact sur comptes/instructions/montants, signalé).
+          assertTransactionMessageUnchanged(validatedMessage, signed.serializeMessage(), {
+            allowBlockhashRefresh: true,
+          });
           const payerSignature = signed.signatures.find((entry) =>
             entry.publicKey.equals(walletPub),
           )?.signature;

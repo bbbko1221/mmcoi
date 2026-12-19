@@ -140,7 +140,9 @@ export function useWithdrawLiquidity(
         assertPreparedWithdraw(toLike(tx), expected);
         const signed = await wallet.signTransaction(tx);
         assertPreparedWithdraw(toLike(signed), expected);
-        assertTransactionMessageUnchanged(validatedMessageBytes, new Uint8Array(signed.serializeMessage()));
+        assertTransactionMessageUnchanged(validatedMessageBytes, new Uint8Array(signed.serializeMessage()), {
+          allowBlockhashRefresh: true,
+        });
         const payerSignature = signed.signatures.find((entry) =>
           entry.publicKey.equals(new PublicKey(wallet.address as string)),
         )?.signature;

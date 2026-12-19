@@ -494,27 +494,41 @@ test("retrait CPMM : validation stricte de l'instruction withdraw (14 comptes, A
   assert.throws(() => assertPreparedWithdraw(extra, expected), /nombre de comptes/);
 });
 
-test("message post-signature : seul le recentBlockhash modifié est détecté et refusé", async () => {
+test("message post-signature : blockhash rafraîchi toléré seulement si demandé, tout autre octet refusé", async () => {
   const { Transaction: Tx, SystemProgram, Keypair } = await import("@solana/web3.js");
   const payer = Keypair.generate();
   const dest = Keypair.generate().publicKey;
   const blockhashA = Keypair.generate().publicKey.toBase58();
   const blockhashB = Keypair.generate().publicKey.toBase58();
-  const mkTx = (recentBlockhash: string) => {
+  const mkTx = (recentBlockhash: string, lamports = 1_234) => {
     const tx = new Tx({ feePayer: payer.publicKey, recentBlockhash });
-    tx.add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: dest, lamports: 1_234 }));
+    tx.add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: dest, lamports }));
     return tx;
   };
 
   const validatedMessage = mkTx(blockhashA).serializeMessage();
 
-  // Wallet simulé qui ne modifie RIEN : accepté.
-  assert.doesNotThrow(() =>
-    assertTransactionMessageUnchanged(validatedMessage, mkTx(blockhashA).serializeMessage()),
-  );
-  // Wallet simulé qui ne modifie QUE le recentBlockhash : refusé.
+  // Wallet simulé qui ne modifie RIEN : accepté, aucun rafraîchissement signalé.
+  const same = assertTransactionMessageUnchanged(validatedMessage, mkTx(blockhashA).serializeMessage());
+  assert.equal(same.blockhashRefreshed, false);
+  // Wallet simulé qui ne modifie QUE le recentBlockhash : refusé par défaut…
   assert.throws(
     () => assertTransactionMessageUnchanged(validatedMessage, mkTx(blockhashB).serializeMessage()),
+    /message signé diffère/,
+  );
+  // …mais toléré (et signalé) quand l'appelant l'autorise explicitement.
+  const refreshed = assertTransactionMessageUnchanged(
+    validatedMessage,
+    mkTx(blockhashB).serializeMessage(),
+    { allowBlockhashRefresh: true },
+  );
+  assert.equal(refreshed.blockhashRefreshed, true);
+  // Un montant modifié reste refusé, même avec la tolérance blockhash.
+  assert.throws(
+    () =>
+      assertTransactionMessageUnchanged(validatedMessage, mkTx(blockhashA, 9_999).serializeMessage(), {
+        allowBlockhashRefresh: true,
+      }),
     /message signé diffère/,
   );
   // Longueurs différentes : refusé aussi.
