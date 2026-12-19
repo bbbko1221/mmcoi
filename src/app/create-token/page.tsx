@@ -1,27 +1,30 @@
 import { CreateTokenForm } from "@/components/CreateTokenForm";
 import { GuideFaq } from "@/components/GuideFaq";
-import { PageChrome } from "@/components/PageChrome";
+import { PageHeader } from "@/components/layout/page-header";
+import { SiteShell } from "@/components/layout/site-shell";
 
 export default function CreateTokenPage() {
   const rpc = process.env.SOLANA_RPC_URL ?? "";
   const network = /devnet/i.test(rpc) ? "Devnet" : /testnet/i.test(rpc) ? "Testnet" : "Mainnet";
 
   return (
-    <PageChrome>
-      <main className="mx-auto max-w-6xl px-4 pb-4 pt-8 sm:px-8">
-        <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">Créer un nouveau token</h1>
-            <p className="mt-2 max-w-2xl text-sm text-muted">
-              Créez un token SPL sur Solana depuis votre machine. Seuls les frais réseau sont payés.
-            </p>
-          </div>
-          <span className="rounded-full border border-line px-3 py-1 text-xs text-muted">Solana {network}</span>
+    <SiteShell>
+      <main className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
+        <PageHeader
+          eyebrow="Studio · route historique"
+          title="Créer un nouveau token"
+          description="Créez un token SPL sur Solana depuis votre machine. Seuls les frais réseau sont payés."
+          actions={
+            <span className="rounded-full border border-line px-3 py-1 font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
+              Solana {network}
+            </span>
+          }
+        />
+        <div className="mt-8">
+          <CreateTokenForm />
         </div>
-
-        <CreateTokenForm />
         <GuideFaq />
       </main>
-    </PageChrome>
+    </SiteShell>
   );
 }

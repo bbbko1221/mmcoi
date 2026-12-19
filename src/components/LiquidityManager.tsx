@@ -119,15 +119,16 @@ export function LiquidityManager() {
         </span>
       </div>
 
-      <div className="mt-5 flex gap-1">
+      <div role="tablist" aria-label="Liquidité" className="mt-6 flex gap-1 border-b border-line">
         {(["create", "withdraw", "track"] as const).map((value) => (
           <button
             key={value}
+            role="tab"
+            aria-selected={tab === value}
             type="button"
             onClick={() => setTab(value)}
-            aria-pressed={tab === value}
-            className={`rounded-lg px-3 py-1.5 text-xs ${
-              tab === value ? "bg-surface-2 text-accent" : "text-muted hover:text-ink"
+            className={`relative -mb-px border-b px-4 py-2.5 text-sm transition ${
+              tab === value ? "border-accent text-accent" : "border-transparent text-muted hover:text-ink"
             }`}
           >
             {value === "create" ? "Créer un pool" : value === "withdraw" ? "Retirer" : "Suivre / vérifier"}

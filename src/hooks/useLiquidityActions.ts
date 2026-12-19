@@ -102,17 +102,6 @@ export function useLiquidityActions(
             metas: i.keys.map((k) => ({ isSigner: k.isSigner, isWritable: k.isWritable })),
           })),
         });
-        const snapshotOf = (like: ReturnType<typeof toLike>) =>
-          JSON.stringify({
-            feePayer: like.feePayer,
-            instructions: like.instructions.map((i) => ({
-              programId: i.programId,
-              keys: i.keys,
-              data: [...i.data],
-              metas: i.metas,
-            })),
-          });
-
         const send = async (
           encoded: string,
           expected?: ExpectedPool,
@@ -134,16 +123,15 @@ export function useLiquidityActions(
           const validatedMessage = transaction.serializeMessage();
           const signed = await wallet.signTransaction(transaction);
           // Défense en profondeur : la transaction SORTANT du wallet est revalidée
-          // contre le contrat complet et comparée octet pour octet (hors signatures)
-          // à celle qui a été validée et simulée. Toute modification du wallet
-          // ou d'un intermédiaire entre validation et envoi est donc refusée.
+          // contre le contrat complet.
           const signedLike = toLike(signed);
           assertPreparedTransaction(signedLike, wallet.address as string, expected);
-          if (snapshotOf(signedLike) !== snapshotOf(validatedLike)) {
-            throw new Error("Transaction refusée : la transaction signée diffère de la transaction validée.");
-          }
-          // Comparaison intégrale des messages sérialisés : couvre aussi le
-          // recentBlockhash (absent du snapshot), le payeur et l'encodage complet.
+          // Comparaison intégrale des messages sérialisés (référence) : couvre
+          // payeur, comptes, permissions encodées, instructions, données et
+          // recentBlockhash, signatures exclues. L'ancienne comparaison de
+          // snapshot pré-compilation a été retirée : un wallet peut normaliser
+          // les métadonnées de comptes sans modifier le message, ce qui
+          // produisait un faux rejet « la transaction signée diffère ».
           assertTransactionMessageUnchanged(validatedMessage, signed.serializeMessage());
           const payerSignature = signed.signatures.find((entry) =>
             entry.publicKey.equals(walletPub),
